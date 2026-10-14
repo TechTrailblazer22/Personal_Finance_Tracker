@@ -3,7 +3,7 @@ services:
   # Backend: FastAPI Financial Intelligence & Android Ingestion Engine
   # ----------------------------------------------------------------------------
   - type: web
-    name: nexus-finance-backend
+    name: aditya-finance-backend
     runtime: docker
     dockerfilePath: ./finance_tracker/Dockerfile
     dockerContext: ./finance_tracker
@@ -22,7 +22,7 @@ services:
   # Frontend: React SPA with Glassmorphic Dashboard (Instant CDN)
   # ----------------------------------------------------------------------------
   - type: web
-    name: nexus-finance-frontend
+    name: aditya-finance-frontend
     runtime: static
     buildCommand: cd frontend && npm install && npm run build
     staticPublishPath: ./frontend/dist
@@ -30,7 +30,7 @@ services:
       - key: VITE_API_BASE_URL
         fromService:
           type: web
-          name: nexus-finance-backend
+          name: aditya-finance-backend
           property: host
     routes:
       - type: rewrite
