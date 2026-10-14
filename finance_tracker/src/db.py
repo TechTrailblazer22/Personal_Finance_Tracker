@@ -59,7 +59,8 @@ class User(Base):
     email = Column(String(255), nullable=True, index=True)
     name = Column(String(255), nullable=True)
     picture = Column(String(512), nullable=True)
-    provider = Column(String(50), nullable=True)  # google-oauth2, windowslive, etc.
+    provider = Column(String(50), nullable=True)  # google-oauth2, local, etc.
+    password_hash = Column(String(255), nullable=True)
     created_at = Column(
         DateTime,
         default=lambda: datetime.now(timezone.utc),
@@ -325,6 +326,13 @@ def _migrate_db(engine: Engine) -> None:
                 conn.execute(text("ALTER TABLE investments ADD COLUMN user_id VARCHAR(128) NOT NULL DEFAULT 'default_user'"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS idx_inv_user_id ON investments (user_id)"))
                 conn.execute(text("UPDATE investments SET user_id = 'default_user' WHERE user_id IS NULL OR user_id = ''"))
+
+            # Migration: password_hash for users
+            usr_res = conn.execute(text("PRAGMA table_info(users)"))
+            usr_cols = [row[1] for row in usr_res.fetchall()]
+            if usr_cols and "password_hash" not in usr_cols:
+                logger.info("Migrating users table: adding 'password_hash' column...")
+                conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
 
             conn.commit()
     except Exception as e:

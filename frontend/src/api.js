@@ -47,6 +47,24 @@ async function handleResponse(response) {
 
 export const api = {
   // Authentication & Configuration
+  async register({ name, email, password }) {
+    const res = await fetch(`${BASE_URL}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, password }),
+    });
+    return handleResponse(res);
+  },
+
+  async login({ email, password }) {
+    const res = await fetch(`${BASE_URL}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    return handleResponse(res);
+  },
+
   async getAuthConfig() {
     const res = await fetch(`${BASE_URL}/auth/config`);
     return handleResponse(res);

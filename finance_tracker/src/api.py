@@ -18,6 +18,7 @@ import os
 import re
 import secrets
 import sqlite3
+import urllib.parse
 from typing import Any, AsyncGenerator, Optional
 
 from dotenv import load_dotenv
@@ -28,7 +29,14 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from src.categorizer import Categorizer, VALID_CATEGORIES
-from src.auth import get_current_user, get_optional_user, is_auth0_configured
+from src.auth import (
+    create_access_token,
+    get_current_user,
+    get_optional_user,
+    hash_password,
+    is_auth0_configured,
+    verify_password,
+)
 from src.parsers.statement_parser import BankStatementParser, get_sample_csv_template
 from src.deduplicator import deduplicate_and_save
 from src.db import (
@@ -38,6 +46,7 @@ from src.db import (
     ProcessedNotification,
     Subscription,
     Transaction,
+    User,
     get_db_path,
     get_engine,
     get_session_factory,
@@ -341,7 +350,7 @@ def receive_notification(
         record.extra_details["notification_key"] = notif_key
         record.extra_details["posted_at_ms"] = posted_ms
 
-        txn, is_merged = deduplicate_and_save(session, record)
+        txn, is_merged = deduplicate_and_save(session, record, user_id=record.user_id)
         if record.type == "bill":
             save_bill_from_record(session, record)
         elif record.type == "investment":
@@ -559,6 +568,141 @@ def api_listener_health(session: Session = Depends(get_db_session)) -> dict[str,
 # ------------------------------------------------------------------------------
 # Authentication & Identity Endpoints
 # ------------------------------------------------------------------------------
+# Authentication & Identity Endpoints
+# ------------------------------------------------------------------------------
+
+class RegisterRequest(BaseModel):
+    name: Optional[str] = Field(default="", description="Full Name of the user")
+    email: str = Field(..., description="User email address")
+    password: str = Field(..., description="Password (at least 6 characters)")
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., description="User email address")
+    password: str = Field(..., description="User password")
+
+
+@app.post("/api/auth/register", tags=["Authentication"])
+def api_auth_register(
+    req: RegisterRequest,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Register a new personal finance account."""
+    clean_email = req.email.strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please provide a valid email address.",
+        )
+    if len(req.password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 6 characters long.",
+        )
+
+    # Check if an account already exists with this email
+    existing_user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
+    if existing_user:
+        logger.info("Registration rejected: User %s already has an account", clean_email)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You already have an account with this email. Please log in.",
+        )
+
+    # Securely hash password using PBKDF2-HMAC-SHA256 with 16-byte cryptographic salt
+    pwd_hash = hash_password(req.password)
+    display_name = req.name.strip() if req.name and req.name.strip() else clean_email.split("@")[0].capitalize()
+    auth0_id = f"local|{clean_email}"
+    avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={urllib.parse.quote(clean_email)}"
+    now = datetime.now(timezone.utc)
+
+    new_user = User(
+        auth0_id=auth0_id,
+        email=clean_email,
+        name=display_name,
+        picture=avatar_url,
+        provider="local",
+        password_hash=pwd_hash,
+        created_at=now,
+        last_login_at=now,
+    )
+    session.add(new_user)
+    session.commit()
+    logger.info("Successfully registered new user: %s (id=%s)", clean_email, new_user.id)
+
+    token_payload = {
+        "sub": auth0_id,
+        "email": clean_email,
+        "name": display_name,
+        "picture": avatar_url,
+        "provider": "local",
+    }
+    access_token = create_access_token(token_payload)
+
+    return {
+        "status": "registered",
+        "message": "Account created successfully",
+        "token": access_token,
+        "user": token_payload,
+        "is_new_user": True,
+    }
+
+
+@app.post("/api/auth/login", tags=["Authentication"])
+def api_auth_login(
+    req: LoginRequest,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Authenticate existing user with email and password."""
+    clean_email = req.email.strip().lower()
+    if not clean_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please enter your email address.",
+        )
+
+    # Lookup account
+    user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
+    if not user:
+        logger.info("Login failed: email %s not found", clean_email)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No account found with this email. Please sign up.",
+        )
+
+    # Verify password hash
+    if not verify_password(user.password_hash, req.password):
+        logger.warning("Login failed: incorrect password for %s", clean_email)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect password. Please try again.",
+        )
+
+    user.last_login_at = datetime.now(timezone.utc)
+    session.commit()
+
+    display_name = user.name or clean_email.split("@")[0].capitalize()
+    avatar_url = user.picture or f"https://api.dicebear.com/7.x/bottts/svg?seed={urllib.parse.quote(clean_email)}"
+    auth0_id = user.auth0_id or f"local|{clean_email}"
+
+    token_payload = {
+        "sub": auth0_id,
+        "email": user.email,
+        "name": display_name,
+        "picture": avatar_url,
+        "provider": user.provider or "local",
+    }
+    access_token = create_access_token(token_payload)
+    logger.info("User authenticated successfully: %s", clean_email)
+
+    return {
+        "status": "authenticated",
+        "message": "Logged in successfully",
+        "token": access_token,
+        "user": token_payload,
+        "is_new_user": False,
+    }
+
 
 @app.get("/api/auth/config", tags=["Authentication"])
 def api_auth_config() -> dict[str, Any]:

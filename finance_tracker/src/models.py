@@ -75,6 +75,10 @@ class TransactionRecord(BaseModel):
         default=None,
         description="Optional auxiliary data (e.g. reference number, due date, original subject)",
     )
+    user_id: Optional[str] = Field(
+        default="default_user",
+        description="User account identifier linking record to dashboard user",
+    )
 
     @field_validator("date")
     @classmethod

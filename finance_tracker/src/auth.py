@@ -47,6 +47,39 @@ def is_auth0_configured() -> bool:
     return bool(AUTH0_DOMAIN and "your-tenant" not in AUTH0_DOMAIN and "placeholder" not in AUTH0_DOMAIN)
 
 
+import hashlib
+import secrets
+from datetime import datetime, timedelta, timezone
+
+JWT_SECRET = os.getenv("JWT_SECRET", "nexus_finance_super_secret_jwt_key_2026_xyz987")
+JWT_ALGORITHM = "HS256"
+
+def hash_password(password: str) -> str:
+    """Hash password using PBKDF2-HMAC-SHA256 with 16-byte random salt."""
+    salt = os.urandom(16)
+    kdf = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    return f"{salt.hex()}:{kdf.hex()}"
+
+def verify_password(stored_password_hash: Optional[str], provided_password: str) -> bool:
+    """Verify password against stored salt:hash string in constant time."""
+    if not stored_password_hash or ":" not in stored_password_hash:
+        return False
+    try:
+        salt_hex, key_hex = stored_password_hash.split(":", 1)
+        salt = bytes.fromhex(salt_hex)
+        kdf = hashlib.pbkdf2_hmac("sha256", provided_password.encode("utf-8"), salt, 100_000)
+        return secrets.compare_digest(kdf.hex(), key_hex)
+    except Exception:
+        return False
+
+def create_access_token(user_data: dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
+    """Generate signed HS256 JWT access token."""
+    to_encode = user_data.copy()
+    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(days=30))
+    to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
+    return jwt.encode(to_encode, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
 # Preset industry demo profiles for instant frontend evaluation & testing
 DEMO_USERS: dict[str, dict[str, Any]] = {
     "demo-token-google": {
@@ -129,16 +162,38 @@ def decode_user_payload(token: str) -> dict[str, Any]:
     """Decode and validate bearer token.
     
     Supports:
-    1. Standard Auth0 RS256 JWT tokens
+    1. Native signed HS256 JWT tokens (Nexus local email/password auth)
     2. Zero-config demo tokens for instant local verification
+    3. Standard Auth0 RS256 JWT tokens
     """
-    # 1. Check Demo Tokens first
-    if token in DEMO_USERS:
-        return DEMO_USERS[token]
+    clean_token = token.strip().strip('"').strip("'")
+
+    # 1. Check Native HS256 JWT token first
+    try:
+        local_payload = jwt.decode(clean_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        if "sub" in local_payload:
+            email = local_payload.get("email")
+            name = local_payload.get("name") or (email.split("@")[0].capitalize() if email else "User")
+            return {
+                "sub": local_payload["sub"],
+                "email": email,
+                "name": name,
+                "picture": local_payload.get("picture"),
+                "provider": local_payload.get("provider", "local"),
+                "raw": local_payload,
+            }
+    except jwt.PyJWTError:
+        pass
+    except Exception as e:
+        logger.debug("HS256 local token decode failed: %s", e)
+
+    # 2. Check Demo Tokens
+    if clean_token in DEMO_USERS:
+        return DEMO_USERS[clean_token]
     
-    if token.startswith("demo-"):
+    if clean_token.startswith("demo-"):
         # Generic demo token parsing
-        provider = "google-oauth2" if "google" in token else "windowslive" if "microsoft" in token else "auth0"
+        provider = "google-oauth2" if "google" in clean_token else "windowslive" if "microsoft" in clean_token else "auth0"
         return {
             "sub": f"{provider}|demo_user_session",
             "email": f"demo.{provider}@nexusfinance.local",
