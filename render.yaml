@@ -34,5 +34,8 @@ services:
           property: host
     routes:
       - type: rewrite
+        source: /api/*
+        destination: https://aditya-finance-backend.onrender.com/api/*
+      - type: rewrite
         source: /*
         destination: /index.html

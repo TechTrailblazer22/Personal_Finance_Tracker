@@ -9,12 +9,25 @@ class StorageService {
   static const _serverUrlKey = 'finance_tracker_server_url';
   static const _deviceIdKey = 'finance_tracker_device_id';
   static const _allowedAppsKey = 'finance_tracker_allowed_apps';
+  static const _userEmailKey = 'finance_tracker_user_email';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     aOptions: AndroidOptions(
       encryptedSharedPreferences: true,
     ),
   );
+
+  /// Get user account email linking alerts to web dashboard account
+  Future<String> getUserEmail() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_userEmailKey) ?? '';
+  }
+
+  /// Save user account email
+  Future<void> setUserEmail(String email) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_userEmailKey, email.trim());
+  }
 
   /// Fetch API token from Android Keystore backed secure storage
   Future<String?> getApiToken() async {

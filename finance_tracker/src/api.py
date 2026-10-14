@@ -142,6 +142,10 @@ class NotificationPayload(BaseModel):
         default="",
         description="Device identifier",
     )
+    user_id: Optional[str] = Field(
+        default="default_user",
+        description="User email or identifier linking this notification to their dashboard account",
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -331,6 +335,7 @@ def receive_notification(
 
     # 8. Persist to Database with Cross-Source Deduplication
     try:
+        record.user_id = (payload.user_id or "default_user").strip()
         if not record.extra_details:
             record.extra_details = {}
         record.extra_details["notification_key"] = notif_key

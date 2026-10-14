@@ -4,7 +4,10 @@
  * Automatically injects Bearer JWT authentication tokens into all API requests.
  */
 
-const API_HOST = import.meta.env.VITE_API_BASE_URL ? import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '') : '';
+let API_HOST = import.meta.env.VITE_API_BASE_URL ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '') : '';
+if (API_HOST && !API_HOST.startsWith('http://') && !API_HOST.startsWith('https://')) {
+  API_HOST = `https://${API_HOST}`;
+}
 const BASE_URL = `${API_HOST}/api`;
 
 let tokenGetter = null;

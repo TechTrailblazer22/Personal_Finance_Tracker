@@ -81,6 +81,7 @@ class NotificationHandler {
 
     final notifKey = '${event.id ?? postedAt}';
     final deviceId = await _storageService.getDeviceId();
+    final userEmail = await _storageService.getUserEmail();
 
     final payload = {
       'package_name': pkg,
@@ -90,6 +91,7 @@ class NotificationHandler {
       'posted_at': postedAt,
       'notification_key': notifKey,
       'device_id': deviceId,
+      'user_id': userEmail.isNotEmpty ? userEmail : 'default_user',
     };
 
     // 4. Attempt immediate dispatch to FastAPI backend

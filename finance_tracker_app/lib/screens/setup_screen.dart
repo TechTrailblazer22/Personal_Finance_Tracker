@@ -16,6 +16,7 @@ class _SetupScreenState extends State<SetupScreen> {
 
   final _urlController = TextEditingController();
   final _tokenController = TextEditingController();
+  final _emailController = TextEditingController();
 
   bool _isNotificationPermissionGranted = false;
   bool _isTestingConnection = false;
@@ -36,9 +37,11 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _loadConfig() async {
     final url = await _storageService.getServerUrl();
     final token = await _storageService.getApiToken();
+    final email = await _storageService.getUserEmail();
     setState(() {
       _urlController.text = url;
       _tokenController.text = token ?? 'finance_tracker_secret_token_12345';
+      _emailController.text = email;
     });
   }
 
@@ -65,6 +68,7 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _saveConfig() async {
     await _storageService.setServerUrl(_urlController.text);
     await _storageService.setApiToken(_tokenController.text);
+    await _storageService.setUserEmail(_emailController.text);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
@@ -284,6 +288,15 @@ class _SetupScreenState extends State<SetupScreen> {
                     runSpacing: 6,
                     children: [
                       ActionChip(
+                        avatar: const Icon(Icons.cloud_done, size: 16, color: Colors.teal),
+                        label: const Text('Render Cloud (24/7)'),
+                        onPressed: () {
+                          setState(() {
+                            _urlController.text = 'https://aditya-finance-backend.onrender.com';
+                          });
+                        },
+                      ),
+                      ActionChip(
                         avatar: const Icon(Icons.wifi, size: 16, color: Colors.teal),
                         label: const Text('Wi-Fi LAN (192.168.1.2:8000)'),
                         onPressed: () {
@@ -317,7 +330,7 @@ class _SetupScreenState extends State<SetupScreen> {
                     controller: _urlController,
                     decoration: const InputDecoration(
                       labelText: 'FastAPI Backend URL',
-                      hintText: 'http://192.168.1.2:8000',
+                      hintText: 'https://aditya-finance-backend.onrender.com',
                       prefixIcon: Icon(Icons.link),
                       border: OutlineInputBorder(),
                     ),
@@ -334,6 +347,17 @@ class _SetupScreenState extends State<SetupScreen> {
                         icon: Icon(_obscureToken ? Icons.visibility : Icons.visibility_off),
                         onPressed: () => setState(() => _obscureToken = !_obscureToken),
                       ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: _emailController,
+                    decoration: const InputDecoration(
+                      labelText: 'Dashboard Account Email (Optional)',
+                      hintText: 'friend@gmail.com',
+                      helperText: 'Links your phone alerts to your personal web dashboard account.',
+                      prefixIcon: Icon(Icons.person_outline),
+                      border: OutlineInputBorder(),
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -449,6 +473,7 @@ class _SetupScreenState extends State<SetupScreen> {
   void dispose() {
     _urlController.dispose();
     _tokenController.dispose();
+    _emailController.dispose();
     super.dispose();
   }
 }
