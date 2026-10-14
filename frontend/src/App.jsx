@@ -1,0 +1,297 @@
+import React, { useState, useEffect } from 'react';
+import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
+import './index.css';
+import './App.css';
+
+// Authentication Provider & Hooks
+import { AuthProvider, useAuth } from './auth/AuthProvider';
+import LoginPage from './pages/LoginPage';
+import UserProfileModal from './components/UserProfileModal';
+
+// Components
+import Sidebar from './components/Sidebar';
+import TopHeader from './components/TopHeader';
+import OnboardingBanner from './components/OnboardingBanner';
+
+// Pages
+import Overview from './pages/Overview';
+import Transactions from './pages/Transactions';
+import ChannelBreakdown from './pages/ChannelBreakdown';
+import Subscriptions from './pages/Subscriptions';
+import Bills from './pages/Bills';
+import Investments from './pages/Investments';
+import AiInsights from './pages/AiInsights';
+import AiChat from './pages/AiChat';
+
+// API Client
+import { api } from './api';
+
+function DashboardContent() {
+  const { isAuthenticated, isLoading } = useAuth();
+  const [activePage, setActivePage] = useState('overview');
+  const [overviewData, setOverviewData] = useState(null);
+  const [listenerHealth, setListenerHealth] = useState(null);
+  const [systemStats, setSystemStats] = useState(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [toasts, setToasts] = useState([]);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  const showToast = (message, type = 'info') => {
+    const id = Date.now() + Math.random().toString(36).substr(2, 4);
+    setToasts((prev) => [...prev, { id, message, type }]);
+
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  };
+
+  const dismissToast = (id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  };
+
+  const loadGlobalData = async (silent = false) => {
+    if (!isAuthenticated) return;
+    try {
+      if (!silent) setIsRefreshing(true);
+      const [overview, health] = await Promise.all([
+        api.getOverview().catch(() => null),
+        api.getHealth().catch(() => null),
+      ]);
+
+      if (overview) setOverviewData(overview);
+      if (health) {
+        setListenerHealth(health.listener);
+        setSystemStats((prev) => {
+          if (prev && health.stats && health.stats.transactions > prev.transactions) {
+            showToast('⚡ New transaction captured from phone in real-time!', 'success');
+            setRefreshKey((k) => k + 1);
+          }
+          return health.stats;
+        });
+      }
+    } catch (err) {
+      console.error('Error fetching global data:', err);
+    } finally {
+      if (!silent) setIsRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      loadGlobalData();
+      const interval = setInterval(() => {
+        loadGlobalData(true);
+      }, 5000);
+      return () => clearInterval(interval);
+    }
+  }, [isAuthenticated]);
+
+  const handleSyncGmail = async () => {
+    try {
+      setIsSyncing(true);
+      showToast('Connecting to Gmail & parsing financial alerts...', 'info');
+      const res = await api.syncGmail();
+      showToast(res.message || 'Gmail sync complete!', 'success');
+      loadGlobalData();
+    } catch (err) {
+      showToast(`Gmail sync error: ${err.message}`, 'error');
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const getPageMeta = () => {
+    switch (activePage) {
+      case 'overview':
+        return {
+          title: 'Financial Overview',
+          subtitle: 'Real-time dashboard summarizing cashflow, expense categories, and recent transactions',
+        };
+      case 'transactions':
+        return {
+          title: 'Transaction Ledger',
+          subtitle: 'Searchable ledger with multi-channel source badges, inline categorization, and CSV export',
+        };
+      case 'channels':
+        return {
+          title: 'Channel Breakdown',
+          subtitle: 'Monthly and weekly records of Gmail sync versus mobile push notifications individually',
+        };
+      case 'subscriptions':
+        return {
+          title: 'Recurring Subscriptions',
+          subtitle: 'Track recurring charges, billing cycles, and detect stealth price hikes',
+        };
+      case 'bills':
+        return {
+          title: 'Bills & Due Dates',
+          subtitle: 'Upcoming statement payment reminders, overdue alerts, and one-click payment logging',
+        };
+      case 'investments':
+        return {
+          title: 'Investment Portfolio',
+          subtitle: 'Mutual fund SIPs, lump-sum investments, and broker statements',
+        };
+      case 'insights':
+        return {
+          title: 'AI Anomaly Insights',
+          subtitle: '3-Month rolling spend comparison and automated plain-language weekly brief',
+        };
+      case 'chat':
+        return {
+          title: 'Ask AI Financial Assistant',
+          subtitle: 'Natural language interface executing read-only SQLite queries over your personal finances',
+        };
+      default:
+        return { title: 'Nexus Finance', subtitle: 'Personal Finance Intelligence' };
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div style={{ display: 'flex', height: '100vh', width: '100vw', alignItems: 'center', justifyContent: 'center', background: '#090d16', color: '#94a3b8' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px' }}>
+          <div style={{ width: '40px', height: '40px', border: '3px solid rgba(99,102,241,0.2)', borderTopColor: '#6366f1', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div>
+          <div style={{ fontSize: '0.86rem', letterSpacing: '0.06em', textTransform: 'uppercase', color: '#cbd5e1' }}>Authenticating Session...</div>
+        </div>
+      </div>
+    );
+  }
+
+  // Not authenticated: Show Login Screen
+  if (!isAuthenticated) {
+    return <LoginPage />;
+  }
+
+  const pageMeta = getPageMeta();
+
+  return (
+    <div className="app-container">
+      {/* Sidebar Navigation */}
+      <Sidebar
+        activePage={activePage}
+        setActivePage={setActivePage}
+        listenerHealth={listenerHealth}
+        onSyncGmail={handleSyncGmail}
+        isSyncing={isSyncing}
+        stats={systemStats}
+        onOpenProfile={() => setIsProfileModalOpen(true)}
+      />
+
+      {/* Main Content Area */}
+      <div className="main-wrapper">
+        <TopHeader
+          title={pageMeta.title}
+          subtitle={pageMeta.subtitle}
+          onRefresh={loadGlobalData}
+          isRefreshing={isRefreshing}
+          onOpenProfile={() => setIsProfileModalOpen(true)}
+        />
+
+        {/* Global Onboarding Banner if zero/low transactions */}
+        <div style={{ padding: '0 32px' }}>
+          <OnboardingBanner
+            onSyncGmail={handleSyncGmail}
+            isSyncing={isSyncing}
+            onNavigate={setActivePage}
+            transactionCount={systemStats?.transactions || 0}
+          />
+        </div>
+
+        {/* Page Views with transition */}
+        <div key={activePage} className="page-transition-wrapper">
+          {activePage === 'overview' && (
+            <Overview
+              overviewData={overviewData}
+              onNavigate={setActivePage}
+              onSyncGmail={handleSyncGmail}
+              isSyncing={isSyncing}
+            />
+          )}
+          {activePage === 'transactions' && (
+            <Transactions
+              onShowToast={showToast}
+              refreshKey={refreshKey}
+              onSyncGmail={handleSyncGmail}
+            />
+          )}
+          {activePage === 'channels' && (
+            <ChannelBreakdown onShowToast={showToast} refreshKey={refreshKey} />
+          )}
+          {activePage === 'subscriptions' && (
+            <Subscriptions onShowToast={showToast} />
+          )}
+          {activePage === 'bills' && (
+            <Bills onShowToast={showToast} />
+          )}
+          {activePage === 'investments' && (
+            <Investments onShowToast={showToast} />
+          )}
+          {activePage === 'insights' && (
+            <AiInsights onShowToast={showToast} />
+          )}
+          {activePage === 'chat' && (
+            <AiChat onShowToast={showToast} />
+          )}
+        </div>
+      </div>
+
+      {/* User Profile & Security Modal */}
+      <UserProfileModal
+        isOpen={isProfileModalOpen}
+        onClose={() => setIsProfileModalOpen(false)}
+      />
+
+      {/* Floating Multi-Toast Stack */}
+      {toasts.length > 0 && (
+        <div className="toast-stack">
+          {toasts.map((t) => {
+            const isSuccess = t.type === 'success';
+            const isError = t.type === 'error';
+            return (
+              <div
+                key={t.id}
+                className="toast-item"
+                style={{
+                  borderColor: isError
+                    ? 'rgba(244, 63, 94, 0.45)'
+                    : isSuccess
+                    ? 'rgba(16, 185, 129, 0.45)'
+                    : 'rgba(99, 102, 241, 0.45)',
+                }}
+              >
+                <div className="toast-icon">
+                  {isSuccess ? (
+                    <CheckCircle2 size={18} style={{ color: '#34d399' }} />
+                  ) : isError ? (
+                    <AlertCircle size={18} style={{ color: '#fb7185' }} />
+                  ) : (
+                    <Info size={18} style={{ color: '#818cf8' }} />
+                  )}
+                </div>
+                <div className="toast-body">{t.message}</div>
+                <button
+                  className="toast-close-btn"
+                  onClick={() => dismissToast(t.id)}
+                  title="Close"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <DashboardContent />
+    </AuthProvider>
+  );
+}

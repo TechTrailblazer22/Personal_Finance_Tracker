@@ -1,0 +1,176 @@
+# Financial Sender Configuration
+# Only emails from these trusted financial senders and domains will ever be queried or retrieved.
+# This strictly prevents reading personal, work, promotional, or unrelated emails.
+
+version: "1.0"
+
+senders:
+  banks:
+    - name: "HDFC Bank"
+      emails:
+        - "alerts@hdfcbank.net"
+        - "netbanking@hdfcbank.bank.in"
+      domains:
+        - "hdfcbank.net"
+        - "hdfcbank.com"
+
+    - name: "State Bank of India"
+      emails:
+        - "donotreply@sbi.co.in"
+        - "alerts@sbi.co.in"
+      domains:
+        - "sbi.co.in"
+
+    - name: "ICICI Bank"
+      emails:
+        - "alerts@icicibank.com"
+        - "credit_cards@icicibank.com"
+      domains:
+        - "icicibank.com"
+
+    - name: "Axis Bank"
+      emails:
+        - "alerts@axisbank.com"
+        - "axiscards@axisbank.com"
+      domains:
+        - "axisbank.com"
+
+    - name: "Kotak Mahindra Bank"
+      emails:
+        - "alerts@kotak.com"
+      domains:
+        - "kotak.com"
+
+    - name: "IDFC FIRST Bank"
+      emails:
+        - "alerts@idfcfirstbank.com"
+      domains:
+        - "idfcfirstbank.com"
+
+    - name: "IndusInd Bank"
+      emails:
+        - "alerts@indusind.com"
+      domains:
+        - "indusind.com"
+
+    - name: "Punjab National Bank"
+      emails:
+        - "alerts@pnb.co.in"
+      domains:
+        - "pnb.co.in"
+
+    - name: "Bank of Baroda"
+      emails:
+        - "alerts@bankofbaroda.co.in"
+      domains:
+        - "bankofbaroda.co.in"
+
+  upi_and_wallets:
+    - name: "Google Pay"
+      emails:
+        - "googlepay-noreply@google.com"
+      domains: []
+
+    - name: "PhonePe"
+      emails:
+        - "noreply@phonepe.com"
+        - "support@phonepe.com"
+      domains:
+        - "phonepe.com"
+
+    - name: "Paytm"
+      emails:
+        - "no-reply@paytm.com"
+        - "care@paytm.com"
+      domains:
+        - "paytm.com"
+
+    - name: "CRED"
+      emails:
+        - "alerts@cred.club"
+        - "updates@cred.club"
+      domains:
+        - "cred.club"
+
+  credit_cards:
+    - name: "SBI Card"
+      emails:
+        - "feedback@sbicard.com"
+        - "alerts@sbicard.com"
+      domains:
+        - "sbicard.com"
+
+    - name: "OneCard"
+      emails:
+        - "alerts@getonecard.app"
+      domains:
+        - "getonecard.app"
+
+    - name: "American Express India"
+      emails:
+        - "americanexpress@welcome.aexp.com"
+      domains:
+        - "americanexpress.com"
+        - "aexp.com"
+
+    - name: "RBL Bank Cards"
+      emails:
+        - "cards@rblbank.com"
+      domains:
+        - "rblbank.com"
+
+  investments_and_brokers:
+    - name: "Zerodha"
+      emails:
+        - "alerts@zerodha.com"
+        - "donotreply@zerodha.com"
+      domains:
+        - "zerodha.com"
+
+    - name: "Groww"
+      emails:
+        - "alerts@groww.in"
+        - "no-reply@groww.in"
+      domains:
+        - "groww.in"
+
+    - name: "Upstox"
+      emails:
+        - "alerts@upstox.com"
+      domains:
+        - "upstox.com"
+
+    - name: "Angel One"
+      emails:
+        - "support@angelone.in"
+      domains:
+        - "angelone.in"
+
+    - name: "CAMS"
+      emails:
+        - "donotreply@camsonline.com"
+      domains:
+        - "camsonline.com"
+
+    - name: "KFintech"
+      emails:
+        - "mf_kfin@kfintech.com"
+      domains:
+        - "kfintech.com"
+
+    - name: "MF Central"
+      emails:
+        - "donotreply@mfcentral.com"
+      domains:
+        - "mfcentral.com"
+
+    - name: "Kuvera"
+      emails:
+        - "support@kuvera.in"
+      domains:
+        - "kuvera.in"
+
+# Search settings
+query_settings:
+  # Maximum characters per Gmail query chunk to stay well within Gmail API limits
+  max_query_chars: 850

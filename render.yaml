@@ -1,0 +1,40 @@
+services:
+  # ----------------------------------------------------------------------------
+  # Backend: FastAPI Financial Intelligence & Android Ingestion Engine
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: nexus-finance-backend
+    runtime: docker
+    dockerfilePath: ./finance_tracker/Dockerfile
+    dockerContext: ./finance_tracker
+    plan: free
+    region: oregon
+    envVars:
+      - key: API_TOKEN
+        value: finance_tracker_secret_token_12345
+      - key: DATABASE_PATH
+        value: /app/data/finance.db
+      - key: ENV
+        value: production
+    healthCheckPath: /api/health
+
+  # ----------------------------------------------------------------------------
+  # Frontend: React SPA with Glassmorphic Dashboard (Instant CDN)
+  # ----------------------------------------------------------------------------
+  - type: web
+    name: nexus-finance-frontend
+    runtime: static
+    buildCommand: cd frontend && npm install && npm run build
+    staticPublishPath: ./frontend/dist
+    plan: free
+    region: oregon
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: nexus-finance-backend
+          property: host
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

@@ -1,0 +1,179 @@
+/**
+ * Nexus Finance - Centralized API Service Layer
+ * Connects React frontend with the FastAPI backend.
+ * Automatically injects Bearer JWT authentication tokens into all API requests.
+ */
+
+const API_HOST = import.meta.env.VITE_API_BASE_URL ? import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '') : '';
+const BASE_URL = `${API_HOST}/api`;
+
+let tokenGetter = null;
+
+/**
+ * Configure the function used to retrieve the current user's JWT access token.
+ * Called by AuthProvider on initialization.
+ */
+export function setAuthTokenGetter(getter) {
+  tokenGetter = getter;
+}
+
+async function authFetch(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+
+  if (tokenGetter) {
+    try {
+      const token = await tokenGetter();
+      if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+    } catch (err) {
+      console.warn('Could not acquire auth token for request:', err);
+    }
+  }
+
+  return fetch(url, { ...options, headers });
+}
+
+async function handleResponse(response) {
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(errorData.detail || `Request failed with status ${response.status}`);
+  }
+  return response.json();
+}
+
+export const api = {
+  // Authentication & Configuration
+  async getAuthConfig() {
+    const res = await fetch(`${BASE_URL}/auth/config`);
+    return handleResponse(res);
+  },
+
+  async getAuthMe() {
+    const res = await authFetch(`${BASE_URL}/auth/me`);
+    return handleResponse(res);
+  },
+
+  // System & Health
+  async getHealth() {
+    const res = await authFetch(`${BASE_URL}/health`);
+    return handleResponse(res);
+  },
+
+  async getListenerHealth() {
+    const res = await authFetch(`${BASE_URL}/listener/health`);
+    return handleResponse(res);
+  },
+
+  // Analytics Overview
+  async getOverview() {
+    const res = await authFetch(`${BASE_URL}/analytics/overview`);
+    return handleResponse(res);
+  },
+
+  // Channel Breakdown (Gmail vs Mobile Push, Monthly & Weekly)
+  async getChannelAnalytics() {
+    const res = await authFetch(`${BASE_URL}/analytics/channels`);
+    return handleResponse(res);
+  },
+
+  // Transactions
+  async getTransactions(params = {}) {
+    const searchParams = new URLSearchParams();
+    if (params.q) searchParams.set('q', params.q);
+    if (params.category && params.category !== 'All') searchParams.set('category', params.category);
+    if (params.type && params.type !== 'All') searchParams.set('type', params.type);
+    if (params.source && params.source !== 'All') searchParams.set('source', params.source);
+    if (params.month && params.month !== 'All') searchParams.set('month', params.month);
+    if (params.week && params.week !== 'All') searchParams.set('week', params.week);
+    if (params.limit) searchParams.set('limit', params.limit);
+    if (params.offset) searchParams.set('offset', params.offset);
+
+    const queryStr = searchParams.toString();
+    const url = queryStr ? `${BASE_URL}/transactions?${queryStr}` : `${BASE_URL}/transactions`;
+    const res = await authFetch(url);
+    return handleResponse(res);
+  },
+
+  async updateCategory(txnId, category) {
+    const res = await authFetch(`${BASE_URL}/transactions/${txnId}/category`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category }),
+    });
+    return handleResponse(res);
+  },
+
+  // Subscriptions
+  async getSubscriptions() {
+    const res = await authFetch(`${BASE_URL}/subscriptions`);
+    return handleResponse(res);
+  },
+
+  // Bills
+  async getBills() {
+    const res = await authFetch(`${BASE_URL}/bills`);
+    return handleResponse(res);
+  },
+
+  async payBill(billId) {
+    const res = await authFetch(`${BASE_URL}/bills/${billId}/pay`, {
+      method: 'PUT',
+    });
+    return handleResponse(res);
+  },
+
+  // Investments
+  async getInvestments() {
+    const res = await authFetch(`${BASE_URL}/investments`);
+    return handleResponse(res);
+  },
+
+  // Insights & Anomaly Detection
+  async getInsights() {
+    const res = await authFetch(`${BASE_URL}/insights`);
+    return handleResponse(res);
+  },
+
+  // Gmail Pipeline Sync
+  async syncGmail() {
+    const res = await authFetch(`${BASE_URL}/sync/gmail`, {
+      method: 'POST',
+    });
+    return handleResponse(res);
+  },
+
+  // Ask AI Chat Assistant
+  async sendChatMessage(query) {
+    const res = await authFetch(`${BASE_URL}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query }),
+    });
+    return handleResponse(res);
+  },
+
+  // Send Test Alert to phone
+  async triggerTestAlert(token) {
+    const headers = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    const res = await authFetch(`${BASE_URL}/alerts/test`, {
+      method: 'POST',
+      headers,
+    });
+    return handleResponse(res);
+  },
+
+  // Bank Statement Upload & Template (Phase 4)
+  async uploadStatement(formData) {
+    const res = await authFetch(`${BASE_URL}/statements/upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    return handleResponse(res);
+  },
+
+  getStatementTemplateUrl() {
+    return `${BASE_URL}/statements/template`;
+  },
+};

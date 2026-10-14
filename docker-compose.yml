@@ -1,0 +1,59 @@
+services:
+  # ----------------------------------------------------------------------------
+  # FastAPI Financial Intelligence & Ingestion Engine
+  # ----------------------------------------------------------------------------
+  backend:
+    build:
+      context: ./finance_tracker
+      dockerfile: Dockerfile
+    container_name: nexus-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - ./finance_tracker/.env
+    environment:
+      - ENV=production
+      - DATABASE_PATH=/app/data/finance.db
+    volumes:
+      # Persistent storage for SQLite database and uploaded statements
+      - ./finance_tracker/data:/app/data
+      # Optional OAuth credentials for Gmail syncing
+      - ./finance_tracker/credentials.json:/app/credentials.json:ro
+      - ./finance_tracker/token.json:/app/token.json
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - nexus-network
+
+  # ----------------------------------------------------------------------------
+  # React + Vite Production SPA (Served via Nginx)
+  # ----------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: nexus-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - nexus-network
+
+networks:
+  nexus-network:
+    driver: bridge

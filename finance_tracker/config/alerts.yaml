@@ -1,0 +1,41 @@
+# Configuration for Multi-Channel Financial Alerts
+# Channels: ntfy.sh (100% free push notifications to Android phone), Telegram, Desktop
+
+version: "1.0"
+
+channels:
+  # ntfy.sh: Free, open-source HTTP push notifications.
+  # Zero signup required. Install the 'ntfy' app from Google Play or F-Droid,
+  # tap '+' and subscribe to the topic configured below.
+  ntfy:
+    enabled: true
+    server_url: "https://ntfy.sh"
+    # Overridable via NTFY_TOPIC in .env
+    default_topic: "finance_tracker_alerts_aditya"
+    # Action URL to open when phone notification is tapped
+    click_action_url: "http://192.168.1.2:8501"
+
+  # Telegram Bot (Optional): Free alerts to your Telegram chat
+  # Requires TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env
+  telegram:
+    enabled: true
+
+  # Desktop Toast notifications on Windows
+  desktop:
+    enabled: true
+
+rules:
+  # Threshold (in INR) above which transactions are flagged as HIGH priority
+  large_transaction_threshold: 5000.0
+
+  # Alert priority for normal transactions: 'default', 'high', 'urgent', 'low'
+  default_priority: "default"
+  large_priority: "high"
+
+  # Real-time alerts
+  notify_all_debits: true
+  notify_all_credits: true
+  notify_merges: true           # Alert when a notification is merged with an email
+
+  # Daily budget threshold (0 to disable)
+  daily_spending_limit: 10000.0

@@ -1,0 +1,43 @@
+name: finance_tracker_app
+description: "Android payment notification listener for Personal Finance Tracker"
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+  flutter: ">=3.10.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Notification Listener Service for Android native binding
+  notification_listener_service: ^0.3.0
+
+  # Secure Token Storage (backed by Android Keystore)
+  flutter_secure_storage: ^9.2.2
+
+  # App preferences (allowlist toggles, server URL)
+  shared_preferences: ^2.3.2
+
+  # Local SQLite for offline queue & privacy-safe activity log
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  path_provider: ^2.1.4
+
+  # HTTP Client for FastAPI communication
+  http: ^1.2.2
+
+  # Background Worker for offline queue retries with exponential backoff
+  workmanager: ^0.10.0
+
+  # Internationalization & DateTime formatting
+  intl: ^0.19.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true

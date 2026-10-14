@@ -1,0 +1,48 @@
+# Environment and Security Credentials
+.env
+*.env
+credentials.json
+token.json
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+env/
+dist/
+build/
+*.egg-info/
+
+# Frontend
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/.local
+
+# Mobile (Flutter / Android)
+finance_tracker_app/.dart_tool/
+finance_tracker_app/.flutter-plugins
+finance_tracker_app/.flutter-plugins-dependencies
+finance_tracker_app/build/
+finance_tracker_app/android/.gradle/
+finance_tracker_app/android/app/build/
+finance_tracker_app/android/local.properties
+
+# Database & local data
+*.db
+*.sqlite
+finance_tracker/data/*.db
+finance_tracker/data/*.sqlite
+finance_tracker/data/*.json
+!finance_tracker/data/.gitkeep
+
+# IDEs & Operating Systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

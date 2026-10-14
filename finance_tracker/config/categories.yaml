@@ -1,0 +1,165 @@
+# Category mapping rules for financial transaction categorization
+# Keywords match against merchant name and email content (case-insensitive)
+
+categories:
+  Food:
+    keywords:
+      - "swiggy"
+      - "zomato"
+      - "mcdonalds"
+      - "starbucks"
+      - "dominos"
+      - "kfc"
+      - "burger king"
+      - "chai point"
+      - "cafe"
+      - "restaurant"
+      - "eatclub"
+      - "freshmenu"
+      - "dunkin"
+      - "subway"
+      - "haldiram"
+
+  Groceries:
+    keywords:
+      - "blinkit"
+      - "zepto"
+      - "instamart"
+      - "bigbasket"
+      - "dmart"
+      - "spencer"
+      - "nature's basket"
+      - "reliance fresh"
+      - "supermarket"
+      - "grocery"
+      - "milk"
+      - "country delight"
+
+  Travel:
+    keywords:
+      - "uber"
+      - "ola"
+      - "rapido"
+      - "irctc"
+      - "makemytrip"
+      - "indigo"
+      - "air india"
+      - "cleartrip"
+      - "easemytrip"
+      - "redbus"
+      - "fastag"
+      - "metro"
+      - "fuel"
+      - "petrol"
+      - "hpcl"
+      - "bpcl"
+      - "iocl"
+
+  Shopping:
+    keywords:
+      - "amazon"
+      - "flipkart"
+      - "myntra"
+      - "ajio"
+      - "nykaa"
+      - "tata cliq"
+      - "croma"
+      - "reliance digital"
+      - "zara"
+      - "h&m"
+      - "decathlon"
+      - "retail"
+      - "mall"
+
+  Bills:
+    keywords:
+      - "electricity"
+      - "bescom"
+      - "tneb"
+      - "uppcl"
+      - "mahadiscom"
+      - "airtel"
+      - "jio"
+      - "vi"
+      - "broadband"
+      - "act fibernet"
+      - "piped gas"
+      - "water bill"
+      - "utility"
+      - "billdesk"
+      - "recharge"
+
+  Rent:
+    keywords:
+      - "nobroker"
+      - "rent"
+      - "housing"
+      - "landlord"
+      - "society maintenance"
+      - "maintenance"
+
+  Entertainment:
+    keywords:
+      - "netflix"
+      - "prime video"
+      - "spotify"
+      - "bookmyshow"
+      - "hotstar"
+      - "disney"
+      - "youtube premium"
+      - "sony liv"
+      - "pvr"
+      - "inox"
+      - "apple music"
+
+  Investments:
+    keywords:
+      - "zerodha"
+      - "groww"
+      - "coin"
+      - "cams"
+      - "kfintech"
+      - "mf central"
+      - "sip"
+      - "mutual fund"
+      - "fixed deposit"
+      - "recurring deposit"
+      - "uti"
+      - "hdfc mf"
+      - "sbi mf"
+      - "ppfas"
+      - "upstox"
+      - "angel one"
+      - "kuvera"
+      - "smallcase"
+      - "gold"
+
+  Subscriptions:
+    keywords:
+      - "apple.com/bill"
+      - "google play"
+      - "cursor"
+      - "openai"
+      - "github"
+      - "aws"
+      - "notion"
+      - "icloud"
+      - "linkedin"
+      - "medium"
+      - "chatgpt"
+
+  Other:
+    keywords: []
+
+# Manual Merchant Category Overrides
+# Explicitly map a merchant name (normalized lowercase) to a specific category.
+# These overrides take highest precedence over keyword-based matching.
+merchant_overrides:
+  "swiggy": "Food"
+  "zomato": "Food"
+  "netflix": "Entertainment"
+  "zerodha": "Investments"
+  "groww": "Investments"
+  "blinkit": "Groceries"
+  "uber": "Travel"
+  "amazon web services": "Subscriptions"

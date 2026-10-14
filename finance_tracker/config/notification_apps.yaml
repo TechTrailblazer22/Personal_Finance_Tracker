@@ -1,0 +1,89 @@
+# Allowed Android Package Names for Financial Notification Listener
+# Only notifications originating from these allowlisted package names will be processed.
+# Notifications from any other package will be safely ignored.
+
+version: "1.0"
+
+apps:
+  # UPI & Payment Applications
+  upi:
+    - name: "Google Pay"
+      package: "com.google.android.apps.nbu.paisa.user"
+    - name: "PhonePe"
+      package: "com.phonepe.app"
+    - name: "Paytm"
+      package: "net.one97.paytm"
+    - name: "CRED"
+      package: "com.dreamplug.androidapp"
+    - name: "BHIM"
+      package: "in.org.npci.upiapp"
+    - name: "Amazon Pay"
+      package: "in.amazon.mShop.android.shopping"
+
+  # Core Indian Banking Applications
+  banks:
+    - name: "HDFC Bank MobileBanking"
+      package: "com.snapwork.hdfc"
+    - name: "HDFC PayZapp"
+      package: "com.enstage.wibmo.hdfc"
+    - name: "SBI YONO"
+      package: "com.sbi.lotusintouch"
+    - name: "SBI YONO Lite"
+      package: "com.sbi.SBIFreedomPlus"
+    - name: "ICICI iMobile Pay"
+      package: "com.csam.icici.bank.imobile"
+    - name: "Axis Mobile"
+      package: "com.axis.mobile"
+    - name: "Kotak Mobile Banking"
+      package: "com.msf.kbank.mobile"
+    - name: "IDFC FIRST Bank"
+      package: "com.idfcfirstbank.optimus"
+    - name: "IndusInd IndusMobile"
+      package: "com.mgs.induspsp"
+    - name: "PNB ONE"
+      package: "com.pnb.pnbone"
+    - name: "Bank of Baroda bob World"
+      package: "com.bankofbaroda.mconnect"
+
+  # Credit Card Applications
+  cards:
+    - name: "SBI Card"
+      package: "com.ge.capital.kononline"
+    - name: "OneCard"
+      package: "com.onecard"
+
+  # SMS Applications (Bank debit/credit SMS alerts)
+  sms:
+    - name: "Google Messages"
+      package: "com.google.android.apps.messaging"
+    - name: "Samsung Messages"
+      package: "com.samsung.android.messaging"
+
+# Settings for non-transaction and OTP filtering
+filter_rules:
+  # Keywords in title or body indicating OTPs or verification codes
+  otp_keywords:
+    - "otp"
+    - "one-time password"
+    - "one time password"
+    - "verification code"
+    - "secret code"
+    - "do not share"
+    - "login code"
+    - "authentication code"
+
+  # Keywords indicating promotional marketing, reward scratch cards, or generic requests
+  ignore_keywords:
+    - "scratch card"
+    - "cashback offer"
+    - "flat discount"
+    - "win up to"
+    - "requesting payment"
+    - "requested money"
+    - "payment request"
+    - "reminder to pay"
+    - "refer and earn"
+    - "referral"
+    - "spin to win"
+    - "reward points"
+    - "rate your experience"
