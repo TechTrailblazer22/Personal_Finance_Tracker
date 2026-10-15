@@ -4,11 +4,26 @@
  * Automatically injects Bearer JWT authentication tokens into all API requests.
  */
 
-let API_HOST = import.meta.env.VITE_API_BASE_URL ? import.meta.env.VITE_API_BASE_URL.trim().replace(/\/+$/, '') : '';
-if (API_HOST && !API_HOST.startsWith('http://') && !API_HOST.startsWith('https://')) {
-  API_HOST = `https://${API_HOST}`;
+function resolveBaseUrl() {
+  let host = import.meta.env.VITE_API_BASE_URL ? import.meta.env.VITE_API_BASE_URL.trim() : '';
+
+  // If Render internal hostname was injected, map to the public HTTPS domain
+  if (host === 'aditya-finance-backend' || host.startsWith('aditya-finance-backend:') || host === 'aditya-finance-backend.onrender.com') {
+    host = 'https://aditya-finance-backend.onrender.com';
+  } else if (host && !host.startsWith('http://') && !host.startsWith('https://') && !host.startsWith('/')) {
+    host = `https://${host}`;
+  }
+
+  // If running in browser on Render frontend, default to backend URL
+  if (!host && typeof window !== 'undefined' && window.location.hostname.includes('onrender.com')) {
+    host = 'https://aditya-finance-backend.onrender.com';
+  }
+
+  const cleanHost = host ? host.replace(/\/+$/, '') : '';
+  return cleanHost ? (cleanHost.endsWith('/api') ? cleanHost : `${cleanHost}/api`) : '/api';
 }
-const BASE_URL = `${API_HOST}/api`;
+
+export const BASE_URL = resolveBaseUrl();
 
 let tokenGetter = null;
 

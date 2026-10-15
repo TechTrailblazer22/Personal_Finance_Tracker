@@ -56,11 +56,28 @@ function DashboardContent() {
     try {
       if (!silent) setIsRefreshing(true);
       const [overview, health] = await Promise.all([
-        api.getOverview().catch(() => null),
-        api.getHealth().catch(() => null),
+        api.getOverview().catch((err) => {
+          console.warn('Overview fetch notice:', err.message);
+          return null;
+        }),
+        api.getHealth().catch((err) => {
+          console.warn('Health fetch notice:', err.message);
+          return null;
+        }),
       ]);
 
-      if (overview) setOverviewData(overview);
+      if (overview) {
+        setOverviewData(overview);
+      } else {
+        setOverviewData((prev) => prev || {
+          kpis: { month_spend: 0, month_inflow: 0, net_balance: 0, total_spend: 0, total_credits: 0, pending_bills: 0, expense_count: 0 },
+          channels: { notification_count: 0, email_count: 0, unified_count: 0, total_records: 0 },
+          category_breakdown: [],
+          monthly_trend: [],
+          recent_transactions: [],
+        });
+      }
+
       if (health) {
         setListenerHealth(health.listener);
         setSystemStats((prev) => {
