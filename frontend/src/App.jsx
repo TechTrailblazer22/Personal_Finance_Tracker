@@ -78,13 +78,29 @@ function DashboardContent() {
         });
       }
 
-      if (health) {
+      if (health && health.stats) {
         setListenerHealth(health.listener);
+        const currentCount = health.stats.transactions || 0;
+
         setSystemStats((prev) => {
-          if (prev && health.stats && health.stats.transactions > prev.transactions) {
-            showToast('⚡ New transaction captured from phone in real-time!', 'success');
-            setRefreshKey((k) => k + 1);
+          if (prev) {
+            if (currentCount > prev.transactions) {
+              const diff = currentCount - prev.transactions;
+              showToast(`⚡ ${diff > 1 ? `${diff} new transactions` : 'New transaction'} captured from phone in real-time!`, 'success');
+              setRefreshKey((k) => k + 1);
+            }
+          } else {
+            // First load when reopening the browser or returning to PC
+            const storedCountStr = localStorage.getItem('nexus_last_known_txns');
+            if (storedCountStr !== null) {
+              const storedCount = parseInt(storedCountStr, 10);
+              if (currentCount > storedCount) {
+                const diff = currentCount - storedCount;
+                showToast(`🔔 Captured ${diff} new transaction${diff > 1 ? 's' : ''} from your phone while away!`, 'success');
+              }
+            }
           }
+          localStorage.setItem('nexus_last_known_txns', currentCount.toString());
           return health.stats;
         });
       }
