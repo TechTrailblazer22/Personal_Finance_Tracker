@@ -43,7 +43,7 @@ class StorageService {
   /// Get configured backend URL (e.g. Tailscale MagicDNS, LAN IP, or Cloudflare Tunnel)
   Future<String> getServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_serverUrlKey) ?? 'http://192.168.1.2:8000';
+    return prefs.getString(_serverUrlKey) ?? 'https://aditya-finance-backend.onrender.com';
   }
 
   /// Save configured backend URL

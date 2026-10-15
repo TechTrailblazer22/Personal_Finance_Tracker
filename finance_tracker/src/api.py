@@ -572,6 +572,102 @@ def api_listener_health(session: Session = Depends(get_db_session)) -> dict[str,
     return _get_listener_health_dict(session)
 
 
+@app.post("/api/demo/seed", tags=["Frontend API"])
+def api_seed_sample_data(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Seed realistic initial transactions and subscriptions for onboarding preview."""
+    user_id = current_user.get("sub", "default_user")
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+
+    sample_txns = [
+        {
+            "amount": 420.0,
+            "merchant": "Swiggy",
+            "category": "Food & Dining",
+            "type": "debit",
+            "source": "notification",
+            "sources": "notification",
+            "account_last4": "4321",
+            "upi_ref": "UPI49182039481",
+        },
+        {
+            "amount": 1299.0,
+            "merchant": "Amazon India",
+            "category": "Shopping",
+            "type": "debit",
+            "source": "email",
+            "sources": "email",
+            "account_last4": "1234",
+            "upi_ref": "AXIS9381029384",
+        },
+        {
+            "amount": 250.0,
+            "merchant": "Chai Point",
+            "category": "Food & Dining",
+            "type": "debit",
+            "source": "notification",
+            "sources": "notification",
+            "account_last4": "4321",
+            "upi_ref": "UPI58291029384",
+        },
+        {
+            "amount": 340.0,
+            "merchant": "Uber",
+            "category": "Transportation",
+            "type": "debit",
+            "source": "notification",
+            "sources": "notification",
+            "account_last4": "1234",
+            "upi_ref": "UPI29183746592",
+        },
+        {
+            "amount": 45000.0,
+            "merchant": "Tech Corp Salary",
+            "category": "Income",
+            "type": "credit",
+            "source": "email",
+            "sources": "email",
+            "account_last4": "1234",
+            "upi_ref": "NEFT8391029384",
+        },
+    ]
+
+    added = 0
+    for s in sample_txns:
+        dedup_raw = f"{user_id}|{today_str}|{s['amount']}|{s['merchant']}|{s['type']}"
+        dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
+
+        exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
+        if not exists:
+            txn = Transaction(
+                user_id=user_id,
+                date=today_str,
+                amount=s["amount"],
+                currency="INR",
+                type=s["type"],
+                merchant=s["merchant"],
+                account_last4=s["account_last4"],
+                category=s["category"],
+                source=s["source"],
+                sources=s["sources"],
+                upi_ref=s["upi_ref"],
+                confidence="high",
+                dedup_hash=dedup_h,
+            )
+            session.add(txn)
+            added += 1
+
+    session.commit()
+    return {
+        "status": "ok",
+        "message": f"Added {added} sample transactions to your account",
+        "added_count": added,
+    }
+
+
 # ------------------------------------------------------------------------------
 # Authentication & Identity Endpoints
 # ------------------------------------------------------------------------------

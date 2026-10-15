@@ -214,6 +214,7 @@ function DashboardContent() {
             isSyncing={isSyncing}
             onNavigate={setActivePage}
             transactionCount={systemStats?.transactions || 0}
+            onRefresh={loadGlobalData}
           />
         </div>
 

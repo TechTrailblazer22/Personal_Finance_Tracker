@@ -179,6 +179,14 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Seed Initial Demo Transactions for Account
+  async seedDemoData() {
+    const res = await authFetch(`${BASE_URL}/demo/seed`, {
+      method: 'POST',
+    });
+    return handleResponse(res);
+  },
+
   // Ask AI Chat Assistant
   async sendChatMessage(query) {
     const res = await authFetch(`${BASE_URL}/chat`, {
