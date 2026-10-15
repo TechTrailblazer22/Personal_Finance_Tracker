@@ -20,10 +20,19 @@ export default function SourceBadge({ badgeText }) {
     );
   }
 
-  if (badge.includes('notification') || badge.includes('mobile')) {
+  if (badge.includes('notification') || badge.includes('mobile') || badge.includes('sms')) {
+    const isSms = badge.includes('sms');
     return (
-      <span className="badge badge-mobile" title="Captured via Android Payment Notification">
-        <Smartphone size={12} /> Mobile Push
+      <span className="badge badge-mobile" title={isSms ? "Imported via Android SMS History" : "Captured via Android Payment Notification"}>
+        <Smartphone size={12} /> {isSms ? "Mobile SMS" : "Mobile"}
+      </span>
+    );
+  }
+
+  if (badge.includes('manual')) {
+    return (
+      <span className="badge" style={{ background: 'rgba(245,158,11,0.15)', color: '#fbbf24', border: '1px solid rgba(245,158,11,0.3)' }} title="Manually Entered Transaction">
+        ✍️ Manual
       </span>
     );
   }

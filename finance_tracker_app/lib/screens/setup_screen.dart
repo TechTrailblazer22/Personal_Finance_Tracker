@@ -112,6 +112,7 @@ class _SetupScreenState extends State<SetupScreen> {
       'posted_at': now.millisecondsSinceEpoch,
       'notification_key': 'test_ui_${now.millisecondsSinceEpoch}',
       'device_id': await _storageService.getDeviceId(),
+      'user_id': _emailController.text.trim().isNotEmpty ? _emailController.text.trim() : 'default_user',
     };
 
     final res = await _apiClient.sendNotification(testPayload);

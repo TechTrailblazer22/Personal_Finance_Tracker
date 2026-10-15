@@ -482,12 +482,16 @@ def _format_source_badge(sources_val: Optional[str]) -> str:
     s = str(sources_val or "").lower()
     if "statement" in s:
         return "📄 Statement"
-    elif "both" in s or ("notification" in s and "email" in s):
+    elif "both" in s or ("email" in s and ("notification" in s or "sms" in s or "mobile" in s)):
         return "⚡ Unified"
-    elif "notification" in s:
+    elif "notification" in s or "sms" in s or "mobile" in s:
         return "📱 Mobile"
-    else:
+    elif "manual" in s:
+        return "✍️ Manual"
+    elif "email" in s or "gmail" in s:
         return "✉️ Gmail"
+    else:
+        return "📱 Mobile"
 
 
 def _get_listener_health_dict(session: Session) -> dict[str, Any]:
@@ -1591,8 +1595,8 @@ def api_analytics_channels(
         w_lbl = dt_info["week_label"]
 
         sources_val = str(r.sources or r.source or "").lower()
-        is_email = "email" in sources_val
-        is_notif = "notification" in sources_val
+        is_email = "email" in sources_val or "gmail" in sources_val
+        is_notif = "notification" in sources_val or "sms" in sources_val or "mobile" in sources_val
         is_unified = is_email and is_notif
 
         if is_unified:

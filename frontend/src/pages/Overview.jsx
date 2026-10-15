@@ -218,10 +218,10 @@ export default function Overview({ overviewData, onNavigate, onSyncGmail, isSync
               className="channel-pill"
               style={{ background: 'rgba(139, 92, 246, 0.12)', borderColor: 'rgba(139, 92, 246, 0.3)', color: '#c084fc', cursor: 'pointer' }}
               onClick={() => onNavigate('channels')}
-              title="Click to view mobile push records"
+              title="Click to view mobile push & SMS records"
             >
               <Smartphone size={14} />
-              <span><b>{channels.notification_count || 0}</b> via Android Notifications</span>
+              <span><b>{channels.notification_count || 0}</b> via Mobile (Push & SMS)</span>
             </div>
 
             <div
