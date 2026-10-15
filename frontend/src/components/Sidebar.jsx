@@ -17,6 +17,8 @@ import {
   Zap,
   LogOut,
   User,
+  CalendarRange,
+  PlusCircle,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
 
@@ -34,7 +36,8 @@ export default function Sidebar({
   const financeNavItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'transactions', label: 'Transactions', icon: Receipt, badge: stats?.transactions },
-    { id: 'channels', label: 'Channel Breakdown', icon: Layers, highlight: true },
+    { id: 'spending', label: 'Spending Timeline', icon: CalendarRange, highlight: true },
+    { id: 'channels', label: 'Channel Breakdown', icon: Layers },
     { id: 'subscriptions', label: 'Subscriptions', icon: Repeat },
     { id: 'bills', label: 'Bills & Due Dates', icon: CalendarCheck },
     { id: 'investments', label: 'Investments', icon: TrendingUp },
@@ -43,6 +46,10 @@ export default function Sidebar({
   const intelligenceNavItems = [
     { id: 'insights', label: 'AI Anomaly Insights', icon: Sparkles },
     { id: 'chat', label: 'Ask AI Assistant', icon: BotMessageSquare },
+  ];
+
+  const actionNavItems = [
+    { id: 'add-transaction', label: 'Add Transaction', icon: PlusCircle },
   ];
 
   const getStatusBadge = () => {
@@ -117,6 +124,23 @@ export default function Sidebar({
               key={item.id}
               className={`nav-item ${isActive ? 'active' : ''}`}
               onClick={() => setActivePage(item.id)}
+            >
+              <Icon className="nav-icon" />
+              <span>{item.label}</span>
+            </div>
+          );
+        })}
+
+        <div className="nav-section-title" style={{ marginTop: '12px' }}>QUICK ACTIONS</div>
+        {actionNavItems.map((item) => {
+          const Icon = item.icon;
+          const isActive = activePage === item.id;
+          return (
+            <div
+              key={item.id}
+              className={`nav-item ${isActive ? 'active' : ''}`}
+              onClick={() => setActivePage(item.id)}
+              style={{ color: '#34d399' }}
             >
               <Icon className="nav-icon" />
               <span>{item.label}</span>

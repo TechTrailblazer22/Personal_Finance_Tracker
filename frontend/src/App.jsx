@@ -12,6 +12,7 @@ import UserProfileModal from './components/UserProfileModal';
 import Sidebar from './components/Sidebar';
 import TopHeader from './components/TopHeader';
 import OnboardingBanner from './components/OnboardingBanner';
+import AddTransactionModal from './components/AddTransactionModal';
 
 // Pages
 import Overview from './pages/Overview';
@@ -22,6 +23,7 @@ import Bills from './pages/Bills';
 import Investments from './pages/Investments';
 import AiInsights from './pages/AiInsights';
 import AiChat from './pages/AiChat';
+import SpendingTimeline from './pages/SpendingTimeline';
 
 // API Client
 import { api } from './api';
@@ -37,6 +39,7 @@ function DashboardContent() {
   const [toasts, setToasts] = useState([]);
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [showAddModal, setShowAddModal] = useState(false);
 
   const showToast = (message, type = 'info') => {
     const id = Date.now() + Math.random().toString(36).substr(2, 4);
@@ -152,6 +155,16 @@ function DashboardContent() {
           title: 'Channel Breakdown',
           subtitle: 'Monthly and weekly records of Gmail sync versus mobile push notifications individually',
         };
+      case 'spending':
+        return {
+          title: 'Spending Timeline',
+          subtitle: 'All-time spend breakdown by week, month, and year with bar chart visualization',
+        };
+      case 'add-transaction':
+        return {
+          title: 'Add Transaction',
+          subtitle: 'Manually record a cash purchase, ATM withdrawal, or any untracked transaction',
+        };
       case 'subscriptions':
         return {
           title: 'Recurring Subscriptions',
@@ -251,6 +264,9 @@ function DashboardContent() {
               onSyncGmail={handleSyncGmail}
             />
           )}
+          {activePage === 'spending' && (
+            <SpendingTimeline onNavigate={setActivePage} />
+          )}
           {activePage === 'channels' && (
             <ChannelBreakdown onShowToast={showToast} refreshKey={refreshKey} />
           )}
@@ -269,6 +285,18 @@ function DashboardContent() {
           {activePage === 'chat' && (
             <AiChat onShowToast={showToast} />
           )}
+          {activePage === 'add-transaction' && (
+            <div className="page-container page-transition-wrapper">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '60vh' }}>
+                <div style={{ textAlign: 'center', color: '#64748b' }}>
+                  <p style={{ marginBottom: '16px' }}>Click below to add a transaction manually.</p>
+                  <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
+                    + Open Add Transaction Form
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -277,6 +305,18 @@ function DashboardContent() {
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
       />
+
+      {/* Add Transaction Modal */}
+      {showAddModal && (
+        <AddTransactionModal
+          onClose={() => setShowAddModal(false)}
+          onSuccess={() => {
+            loadGlobalData();
+            setRefreshKey((k) => k + 1);
+            showToast('Transaction added successfully!', 'success');
+          }}
+        />
+      )}
 
       {/* Floating Multi-Toast Stack */}
       {toasts.length > 0 && (

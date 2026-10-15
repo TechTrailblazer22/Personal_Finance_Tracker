@@ -220,4 +220,20 @@ export const api = {
   getStatementTemplateUrl() {
     return `${BASE_URL}/statements/template`;
   },
+
+  // Spending Timeline: week/month/year aggregated analytics
+  async getSpendingTimeline() {
+    const res = await authFetch(`${BASE_URL}/analytics/spending`);
+    return handleResponse(res);
+  },
+
+  // Manual transaction entry
+  async addManualTransaction(data) {
+    const res = await authFetch(`${BASE_URL}/transactions/manual`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    });
+    return handleResponse(res);
+  },
 };

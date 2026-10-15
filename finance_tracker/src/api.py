@@ -1093,11 +1093,17 @@ def api_analytics_overview(
 
     now_utc = datetime.now(timezone.utc)
     current_month_str = now_utc.strftime("%Y-%m")
+    current_week_str = now_utc.strftime("%Y-W%W")
+    current_year_str = now_utc.strftime("%Y")
 
     total_debits = 0.0
     total_credits = 0.0
     curr_month_debits = 0.0
     curr_month_credits = 0.0
+    curr_week_debits = 0.0
+    curr_week_credits = 0.0
+    curr_year_debits = 0.0
+    curr_year_credits = 0.0
     expense_count = 0
 
     notif_count = 0
@@ -1134,6 +1140,9 @@ def api_analytics_overview(
                 "count": 0,
             }
 
+        w_key = dt_info["week_key"]
+        r_year = dt_info["date"][:4] if dt_info["date"] else "Unknown"
+
         if r.type in ("debit", "bill"):
             total_debits += amt
             monthly_map[m_key]["spend"] += amt
@@ -1146,11 +1155,21 @@ def api_analytics_overview(
                 curr_month_debits += amt
                 expense_count += 1
 
+            if w_key == current_week_str:
+                curr_week_debits += amt
+
+            if r_year == current_year_str:
+                curr_year_debits += amt
+
         elif r.type == "credit":
             total_credits += amt
             monthly_map[m_key]["income"] += amt
             if m_key == current_month_str:
                 curr_month_credits += amt
+            if w_key == current_week_str:
+                curr_week_credits += amt
+            if r_year == current_year_str:
+                curr_year_credits += amt
 
         monthly_map[m_key]["net"] = round(monthly_map[m_key]["income"] - monthly_map[m_key]["spend"], 2)
 
@@ -1205,6 +1224,11 @@ def api_analytics_overview(
             "total_credits": round(total_credits, 2),
             "pending_bills": pending_bills_count,
             "expense_count": expense_count or len(records),
+            # New time-period KPIs
+            "week_spend": round(curr_week_debits, 2),
+            "week_inflow": round(curr_week_credits, 2),
+            "year_spend": round(curr_year_debits, 2),
+            "year_inflow": round(curr_year_credits, 2),
         },
         "channels": {
             "notification_count": notif_count,
@@ -1215,6 +1239,270 @@ def api_analytics_overview(
         "category_breakdown": category_breakdown,
         "monthly_trend": monthly_trend,
         "recent_transactions": recent_items,
+    }
+
+
+@app.get("/api/analytics/spending", tags=["Frontend API"])
+def api_analytics_spending(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Return spending aggregated by week, month, and year for the SpendingTimeline dashboard."""
+    user_id = current_user.get("sub", "default_user")
+    stmt = (
+        select(Transaction)
+        .where(Transaction.user_id.in_([user_id, "default_user"]))
+        .order_by(Transaction.date.asc())
+    )
+    records = list(session.scalars(stmt).all())
+
+    weekly: dict[str, dict[str, Any]] = {}
+    monthly: dict[str, dict[str, Any]] = {}
+    yearly: dict[str, dict[str, Any]] = {}
+
+    for r in records:
+        dt_info = _format_date_info(r.date)
+        amt = float(r.amount)
+        is_debit = r.type in ("debit", "bill")
+        is_credit = r.type == "credit"
+
+        # Weekly bucket
+        wk = dt_info["week_key"]
+        if wk not in weekly:
+            weekly[wk] = {"week_key": wk, "week_label": dt_info["week_label"],
+                          "spend": 0.0, "income": 0.0, "count": 0}
+        if is_debit:
+            weekly[wk]["spend"] += amt
+            weekly[wk]["count"] += 1
+        if is_credit:
+            weekly[wk]["income"] += amt
+
+        # Monthly bucket
+        mk = dt_info["month_key"]
+        if mk not in monthly:
+            monthly[mk] = {"month_key": mk, "month_label": dt_info["month_label"],
+                           "spend": 0.0, "income": 0.0, "count": 0}
+        if is_debit:
+            monthly[mk]["spend"] += amt
+            monthly[mk]["count"] += 1
+        if is_credit:
+            monthly[mk]["income"] += amt
+
+        # Yearly bucket
+        yr = dt_info["date"][:4] if dt_info.get("date") else "Unknown"
+        if yr not in yearly:
+            yearly[yr] = {"year": yr, "spend": 0.0, "income": 0.0, "count": 0}
+        if is_debit:
+            yearly[yr]["spend"] += amt
+            yearly[yr]["count"] += 1
+        if is_credit:
+            yearly[yr]["income"] += amt
+
+    # Round and compute net
+    for d in list(weekly.values()) + list(monthly.values()) + list(yearly.values()):
+        d["spend"] = round(d["spend"], 2)
+        d["income"] = round(d.get("income", 0.0), 2)
+        d["net"] = round(d["income"] - d["spend"], 2)
+
+    all_time_spend = round(sum(v["spend"] for v in yearly.values()), 2)
+    all_time_income = round(sum(v["income"] for v in yearly.values()), 2)
+
+    return {
+        "weekly":  [v for k, v in sorted(weekly.items()) if k != "Unknown"],
+        "monthly": [v for k, v in sorted(monthly.items()) if k != "Unknown"],
+        "yearly":  [v for k, v in sorted(yearly.items()) if k != "Unknown"],
+        "summary": {
+            "total_weeks": len(weekly),
+            "total_months": len(monthly),
+            "total_years": len(yearly),
+            "all_time_spend": all_time_spend,
+            "all_time_income": all_time_income,
+            "all_time_net": round(all_time_income - all_time_spend, 2),
+        }
+    }
+
+
+class ManualTransactionRequest(BaseModel):
+    date: str = Field(..., description="Date in YYYY-MM-DD format")
+    amount: float = Field(..., gt=0)
+    merchant: str = Field(..., min_length=1)
+    type: str = Field(..., description="debit or credit")
+    category: Optional[str] = Field(default="Other")
+    account_last4: Optional[str] = Field(default="----")
+    note: Optional[str] = Field(default=None)
+
+
+@app.post("/api/transactions/manual", tags=["Frontend API"])
+def api_add_manual_transaction(
+    req: ManualTransactionRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Add a single manually entered transaction (cash, ATM, untracked expense)."""
+    user_id = current_user.get("sub", "default_user")
+    txn_type = req.type.lower().strip()
+    if txn_type not in ("debit", "credit", "bill", "investment"):
+        raise HTTPException(status_code=400, detail="type must be 'debit' or 'credit'")
+
+    category = req.category or "Other"
+    if category not in VALID_CATEGORIES:
+        # Auto-categorize using existing categorizer
+        category = categorizer.categorize(merchant=req.merchant, text_context=req.merchant, type_hint=txn_type)
+
+    dedup_raw = f"{user_id}|{req.date}|{req.amount}|{req.merchant}|{txn_type}"
+    dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
+
+    exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
+    if exists:
+        raise HTTPException(status_code=409, detail="This transaction already exists (duplicate detected).")
+
+    txn = Transaction(
+        user_id=user_id,
+        date=req.date,
+        amount=req.amount,
+        currency="INR",
+        type=txn_type,
+        merchant=req.merchant,
+        account_last4=req.account_last4 or "----",
+        category=category,
+        source="manual",
+        sources="manual",
+        upi_ref=req.note or "Manual Entry",
+        confidence="high",
+        dedup_hash=dedup_h,
+    )
+    session.add(txn)
+    session.commit()
+    session.refresh(txn)
+
+    return {
+        "status": "created",
+        "message": f"Transaction '{req.merchant}' ₹{req.amount} added successfully.",
+        "transaction": {
+            "id": txn.id,
+            "date": txn.date,
+            "amount": txn.amount,
+            "merchant": txn.merchant,
+            "category": txn.category,
+            "type": txn.type,
+            "source": "manual",
+        },
+    }
+
+
+class SmsMessageItem(BaseModel):
+    sender: str
+    body: str
+    received_at: int  # epoch ms
+
+
+class SmsBulkPayload(BaseModel):
+    messages: list[SmsMessageItem]
+    user_id: Optional[str] = Field(default="default_user")
+
+
+_SMS_CURRENCY_RE = re.compile(
+    r'(?:\u20b9|rs\.?|inr)\s*[\d,]+|[\d,]+\s*(?:\u20b9|rs\.?|inr)|'
+    r'(?:paid|debited|spent|transferred|credited|received)\s+(?:for\s+)?(?:\u20b9|rs\.?|inr)?\s*[\d,]+',
+    re.IGNORECASE,
+)
+_SMS_AMOUNT_RE = re.compile(r'(?:\u20b9|rs\.?|inr)?\s*([\d,]+(?:\.\d{1,2})?)', re.IGNORECASE)
+_SMS_MERCHANT_RE = re.compile(
+    r'(?:to|at|from|via|for)\s+([A-Za-z0-9 &\'\-\.]+?)(?:\s*\.?\s*(?:on|for|upi|ref|avl|bal|a\/c|ac|$))',
+    re.IGNORECASE,
+)
+
+
+@app.post("/api/sms/bulk", tags=["Mobile Import"])
+def api_sms_bulk_import(
+    payload: SmsBulkPayload,
+    authenticated: bool = Depends(verify_api_token),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Bulk import of historical bank SMS messages from Android device.
+
+    Parses SMS body for financial amounts and merchants, categorizes, deduplicates,
+    and persists parsed transactions. Raw SMS text is NEVER stored.
+    """
+    user_id = (payload.user_id or "default_user").strip()
+    total = len(payload.messages)
+    imported = 0
+    duplicates = 0
+    ignored = 0
+
+    for msg in payload.messages:
+        body = (msg.body or "").strip()
+        if not body or not _SMS_CURRENCY_RE.search(body):
+            ignored += 1
+            continue
+
+        # Determine debit or credit
+        body_lower = body.lower()
+        txn_type = "credit" if any(w in body_lower for w in ("credited", "received", "credit")) else "debit"
+
+        # Extract amount
+        amt_match = _SMS_AMOUNT_RE.search(body)
+        if not amt_match:
+            ignored += 1
+            continue
+        try:
+            amount = float(amt_match.group(1).replace(",", ""))
+        except ValueError:
+            ignored += 1
+            continue
+
+        if amount <= 0:
+            ignored += 1
+            continue
+
+        # Extract merchant
+        merc_match = _SMS_MERCHANT_RE.search(body)
+        merchant = merc_match.group(1).strip().title() if merc_match else (msg.sender or "Bank")
+        merchant = merchant[:80]
+
+        # Date from epoch ms
+        dt = datetime.fromtimestamp(msg.received_at / 1000.0, tz=timezone.utc)
+        date_str = dt.strftime("%Y-%m-%d")
+
+        category = categorizer.categorize(merchant=merchant, text_context=body[:100], type_hint=txn_type)
+
+        dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
+        dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
+
+        exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
+        if exists:
+            duplicates += 1
+            continue
+
+        txn = Transaction(
+            user_id=user_id,
+            date=date_str,
+            amount=amount,
+            currency="INR",
+            type=txn_type,
+            merchant=merchant,
+            account_last4="----",
+            category=category,
+            source="sms",
+            sources="sms",
+            upi_ref=msg.sender or "SMS",
+            confidence="medium",
+            dedup_hash=dedup_h,
+        )
+        session.add(txn)
+        imported += 1
+
+    session.commit()
+    logger.info("SMS bulk import: user=%s total=%d imported=%d dupes=%d ignored=%d",
+                user_id, total, imported, duplicates, ignored)
+
+    return {
+        "status": "ok",
+        "total": total,
+        "imported": imported,
+        "duplicates": duplicates,
+        "ignored": ignored,
+        "message": f"Imported {imported} transactions from {total} SMS messages.",
     }
 
 

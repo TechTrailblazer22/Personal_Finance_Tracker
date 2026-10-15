@@ -9,7 +9,9 @@ import {
   Smartphone,
   Mail,
   Zap,
-  Receipt
+  Receipt,
+  CalendarDays,
+  CalendarRange,
 } from 'lucide-react';
 import CategoryDonut from '../components/CategoryDonut';
 import TrendChart from '../components/TrendChart';
@@ -52,6 +54,8 @@ export default function Overview({ overviewData, onNavigate, onSyncGmail, isSync
   const animatedInflow = useCountUp(kpis.month_inflow || 0, 800, 2);
   const animatedNet = useCountUp(Math.abs(netBalance), 800, 2);
   const animatedBills = useCountUp(kpis.pending_bills || 0, 600, 0);
+  const animatedWeekSpend = useCountUp(kpis.week_spend || 0, 700, 0);
+  const animatedYearSpend = useCountUp(kpis.year_spend || 0, 1000, 0);
 
   // Derive sparkline points from monthly_trend or recent_transactions
   const spendSparkline = monthly_trend.length >= 2
@@ -155,6 +159,47 @@ export default function Overview({ overviewData, onNavigate, onSyncGmail, isSync
           </div>
           <div className="metric-subtitle">
             <span>Upcoming due reminders</span>
+          </div>
+        </div>
+
+        {/* Metric 5: This Week's Spend */}
+        <div className="metric-card">
+          <div className="metric-top">
+            <span className="metric-label">This Week's Spend</span>
+            <div className="metric-icon-box" style={{ background: 'rgba(245,158,11,0.12)', color: '#fbbf24' }}>
+              <CalendarDays size={18} />
+            </div>
+          </div>
+          <div className="metric-val" style={{ color: '#fbbf24' }}>
+            ₹{animatedWeekSpend.toLocaleString('en-IN')}
+          </div>
+          <div className="metric-subtitle">
+            <span>7-day rolling window</span>
+          </div>
+        </div>
+
+        {/* Metric 6: Year to Date Spend */}
+        <div className="metric-card">
+          <div className="metric-top">
+            <span className="metric-label">Year to Date Spend</span>
+            <div className="metric-icon-box" style={{ background: 'rgba(139,92,246,0.12)', color: '#a78bfa' }}>
+              <CalendarRange size={18} />
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px' }}>
+            <div className="metric-val" style={{ color: '#a78bfa' }}>
+              ₹{animatedYearSpend.toLocaleString('en-IN')}
+            </div>
+            <button
+              className="btn btn-secondary"
+              style={{ fontSize: '0.72rem', padding: '4px 10px', height: 'fit-content' }}
+              onClick={() => onNavigate('spending')}
+            >
+              Full Timeline →
+            </button>
+          </div>
+          <div className="metric-subtitle">
+            <span>Jan–{new Date().toLocaleString('en-IN', { month: 'short' })} {new Date().getFullYear()}</span>
           </div>
         </div>
       </div>
