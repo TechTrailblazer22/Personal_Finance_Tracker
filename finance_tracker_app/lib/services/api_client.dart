@@ -133,6 +133,77 @@ class ApiClient {
       );
     }
   }
+
+  /// Send historical SMS messages in bulk to POST /sms/bulk
+  Future<ApiResponse> bulkImportSms(
+    List<Map<String, dynamic>> messages, {
+    String? userId,
+  }) async {
+    try {
+      final serverUrl = await _storageService.getServerUrl();
+      final token = await _storageService.getApiToken();
+
+      if (token == null || token.isEmpty) {
+        return ApiResponse(
+          isSuccess: false,
+          statusCode: 401,
+          message: 'API token not configured',
+        );
+      }
+
+      final uri = Uri.parse('$serverUrl/sms/bulk');
+      final headers = {
+        'Authorization': 'Bearer $token',
+        'Content-Type': 'application/json',
+      };
+
+      final body = jsonEncode({
+        'messages': messages,
+        'user_id': userId ?? 'default_user',
+      });
+
+      final response = await _client
+          .post(uri, headers: headers, body: body)
+          .timeout(const Duration(seconds: 45));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        return ApiResponse(
+          isSuccess: true,
+          statusCode: 200,
+          data: data,
+          message: data['message'] ?? 'Import complete',
+        );
+      } else {
+        return ApiResponse(
+          isSuccess: false,
+          statusCode: response.statusCode,
+          message: 'HTTP ${response.statusCode}: ${response.body}',
+        );
+      }
+    } on TimeoutException {
+      return ApiResponse(
+        isSuccess: false,
+        statusCode: 408,
+        message: 'Timeout: Network connection timed out',
+        isNetworkError: true,
+      );
+    } on SocketException catch (e) {
+      return ApiResponse(
+        isSuccess: false,
+        statusCode: 503,
+        message: 'Network error: ${e.message}',
+        isNetworkError: true,
+      );
+    } catch (e) {
+      return ApiResponse(
+        isSuccess: false,
+        statusCode: 500,
+        message: 'Error importing SMS: $e',
+        isNetworkError: true,
+      );
+    }
+  }
 }
 
 class ConnectionResult {

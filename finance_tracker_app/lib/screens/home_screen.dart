@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'setup_screen.dart';
 import 'apps_screen.dart';
 import 'activity_log_screen.dart';
+import 'sms_import_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -24,6 +25,7 @@ class _HomeScreenState extends State<HomeScreen> {
           const SetupScreen(),
           const AppsScreen(),
           ActivityLogScreen(key: ValueKey(_activityKey)),
+          const SmsImportScreen(),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -51,6 +53,11 @@ class _HomeScreenState extends State<HomeScreen> {
             icon: Icon(Icons.receipt_long_outlined),
             selectedIcon: Icon(Icons.receipt_long),
             label: 'Activity',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_edu_outlined),
+            selectedIcon: Icon(Icons.history_edu),
+            label: 'Import SMS',
           ),
         ],
       ),

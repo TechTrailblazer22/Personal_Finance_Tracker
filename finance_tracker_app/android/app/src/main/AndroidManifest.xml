@@ -8,6 +8,9 @@
     <!-- Android 13+ (API 33) Notification Permission -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- SMS Permission for Historical Bank Transaction Ingestion -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+
     <!-- Reboot resilience: re-bind listener after device reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 

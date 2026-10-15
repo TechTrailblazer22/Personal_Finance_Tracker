@@ -1413,6 +1413,7 @@ _SMS_MERCHANT_RE = re.compile(
 )
 
 
+@app.post("/sms/bulk", tags=["Mobile Import"])
 @app.post("/api/sms/bulk", tags=["Mobile Import"])
 def api_sms_bulk_import(
     payload: SmsBulkPayload,
