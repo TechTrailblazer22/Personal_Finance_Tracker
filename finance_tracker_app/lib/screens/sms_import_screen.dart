@@ -58,18 +58,23 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
         throw Exception('No SMS messages found on this device.');
       }
 
-      setState(() => _statusText = 'Found ${rawMessages.length} SMS. Sending to financial parser...');
+      setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
 
-      // 3. Format payload
-      final List<Map<String, dynamic>> formatted = [];
+      // 3. Format & pre-filter for financial SMS
+      final financialPattern = RegExp(
+        r'(?:\u20b9|rs\.?|inr|paid|debited|spent|credited|received|transferred|upi|a\/c|bal|bank|statement)',
+        caseSensitive: false,
+      );
+
+      final List<Map<String, dynamic>> financialMessages = [];
       for (final item in rawMessages) {
         if (item is Map) {
           final sender = item['sender']?.toString() ?? '';
           final body = item['body']?.toString() ?? '';
           final date = item['date'] is int ? item['date'] as int : DateTime.now().millisecondsSinceEpoch;
 
-          if (body.trim().isNotEmpty) {
-            formatted.add({
+          if (body.trim().isNotEmpty && financialPattern.hasMatch(body)) {
+            financialMessages.add({
               'sender': sender,
               'body': body,
               'received_at': date,
@@ -78,24 +83,49 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
         }
       }
 
-      if (formatted.isEmpty) {
-        throw Exception('No messages available to analyze.');
+      if (financialMessages.isEmpty) {
+        throw Exception('No financial/banking messages detected in the scanned ${rawMessages.length} SMS.');
       }
 
-      setState(() => _statusText = 'Analyzing & uploading ${formatted.length} messages to cloud...');
-
-      // 4. Send to FastAPI backend
+      // 4. Batch upload in safe chunks of 150 messages
+      const int batchSize = 150;
+      final int totalBatches = (financialMessages.length / batchSize).ceil();
       final userId = _userIdController.text.trim().isEmpty ? 'default_user' : _userIdController.text.trim();
-      final res = await _apiClient.bulkImportSms(formatted, userId: userId);
 
-      if (res.isSuccess && res.data != null) {
-        setState(() {
-          _importResult = res.data;
-          _statusText = 'Import complete!';
-        });
-      } else {
-        throw Exception(res.message);
+      int cumulativeImported = 0;
+      int cumulativeDuplicates = 0;
+      int cumulativeIgnored = rawMessages.length - financialMessages.length;
+
+      for (int i = 0; i < totalBatches; i++) {
+        final start = i * batchSize;
+        final end = (start + batchSize > financialMessages.length) ? financialMessages.length : start + batchSize;
+        final chunk = financialMessages.sublist(start, end);
+
+        setState(() => _statusText = 'Uploading batch ${i + 1} of $totalBatches (${chunk.length} transactions)...');
+
+        final res = await _apiClient.bulkImportSms(chunk, userId: userId);
+        if (res.isSuccess && res.data != null) {
+          cumulativeImported += (res.data!['imported'] as int? ?? 0);
+          cumulativeDuplicates += (res.data!['duplicates'] as int? ?? 0);
+          cumulativeIgnored += (res.data!['ignored'] as int? ?? 0);
+        } else {
+          if (cumulativeImported == 0 && i == 0) {
+            throw Exception(res.message);
+          }
+        }
       }
+
+      setState(() {
+        _importResult = {
+          'status': 'ok',
+          'total': rawMessages.length,
+          'imported': cumulativeImported,
+          'duplicates': cumulativeDuplicates,
+          'ignored': cumulativeIgnored,
+          'message': 'Scanned ${rawMessages.length} messages (${financialMessages.length} financial alerts). Successfully imported $cumulativeImported transactions.',
+        };
+        _statusText = 'Import complete!';
+      });
     } catch (e) {
       setState(() {
         _errorMessage = e.toString().replaceFirst('Exception: ', '');

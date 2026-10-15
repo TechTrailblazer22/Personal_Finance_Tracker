@@ -19,13 +19,14 @@ import re
 import secrets
 import sqlite3
 import urllib.parse
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Optional, Union
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from src.categorizer import Categorizer, VALID_CATEGORIES
@@ -1391,9 +1392,9 @@ def api_add_manual_transaction(
 
 
 class SmsMessageItem(BaseModel):
-    sender: str
-    body: str
-    received_at: int  # epoch ms
+    sender: Optional[str] = Field(default="")
+    body: Optional[str] = Field(default="")
+    received_at: Optional[Union[int, float, str]] = Field(default=0)
 
 
 class SmsBulkPayload(BaseModel):
@@ -1431,71 +1432,121 @@ def api_sms_bulk_import(
     duplicates = 0
     ignored = 0
 
+    seen_hashes: set[str] = set()
+    pending_txns: list[Transaction] = []
+
     for msg in payload.messages:
-        body = (msg.body or "").strip()
-        if not body or not _SMS_CURRENCY_RE.search(body):
-            ignored += 1
-            continue
-
-        # Determine debit or credit
-        body_lower = body.lower()
-        txn_type = "credit" if any(w in body_lower for w in ("credited", "received", "credit")) else "debit"
-
-        # Extract amount
-        amt_match = _SMS_AMOUNT_RE.search(body)
-        if not amt_match:
-            ignored += 1
-            continue
         try:
-            amount = float(amt_match.group(1).replace(",", ""))
-        except ValueError:
+            body = (msg.body or "").strip()
+            if not body or not _SMS_CURRENCY_RE.search(body):
+                ignored += 1
+                continue
+
+            # Determine debit or credit
+            body_lower = body.lower()
+            txn_type = "credit" if any(w in body_lower for w in ("credited", "received", "credit")) else "debit"
+
+            # Extract amount
+            amt_match = _SMS_AMOUNT_RE.search(body)
+            if not amt_match:
+                ignored += 1
+                continue
+            try:
+                amount = float(amt_match.group(1).replace(",", ""))
+            except (ValueError, TypeError):
+                ignored += 1
+                continue
+
+            if amount <= 0:
+                ignored += 1
+                continue
+
+            # Extract merchant
+            merc_match = _SMS_MERCHANT_RE.search(body)
+            merchant = merc_match.group(1).strip().title() if merc_match else (msg.sender or "Bank")
+            merchant = merchant[:90] if merchant else "Bank"
+
+            # Parse received date safely (ms vs seconds vs invalid)
+            try:
+                raw_ts = float(msg.received_at or 0)
+                if raw_ts > 1e11:  # epoch in milliseconds
+                    raw_ts = raw_ts / 1000.0
+                if raw_ts <= 0 or raw_ts > 4e9:
+                    dt = datetime.now(timezone.utc)
+                else:
+                    dt = datetime.fromtimestamp(raw_ts, tz=timezone.utc)
+                date_str = dt.strftime("%Y-%m-%d")
+            except Exception:
+                date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+            # Categorize
+            try:
+                category = categorizer.categorize(merchant=merchant, text_context=body[:100], type_hint=txn_type)
+            except Exception:
+                category = "Other"
+
+            # Deduplication hash
+            dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
+            dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
+
+            # 1. In-batch duplicate check
+            if dedup_h in seen_hashes:
+                duplicates += 1
+                continue
+            seen_hashes.add(dedup_h)
+
+            # 2. Database duplicate check
+            exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
+            if exists:
+                duplicates += 1
+                continue
+
+            sender_ref = (msg.sender or "SMS")[:60]
+
+            txn = Transaction(
+                user_id=user_id,
+                date=date_str,
+                amount=amount,
+                currency="INR",
+                type=txn_type,
+                merchant=merchant,
+                account_last4="----",
+                category=category,
+                source="sms",
+                sources="sms",
+                upi_ref=sender_ref,
+                confidence="medium",
+                dedup_hash=dedup_h,
+            )
+            pending_txns.append(txn)
+
+        except Exception as msg_err:
+            logger.warning("Skipping malformed SMS item: %s", msg_err)
             ignored += 1
-            continue
 
-        if amount <= 0:
-            ignored += 1
-            continue
-
-        # Extract merchant
-        merc_match = _SMS_MERCHANT_RE.search(body)
-        merchant = merc_match.group(1).strip().title() if merc_match else (msg.sender or "Bank")
-        merchant = merchant[:80]
-
-        # Date from epoch ms
-        dt = datetime.fromtimestamp(msg.received_at / 1000.0, tz=timezone.utc)
-        date_str = dt.strftime("%Y-%m-%d")
-
-        category = categorizer.categorize(merchant=merchant, text_context=body[:100], type_hint=txn_type)
-
-        dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
-        dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
-
-        exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
-        if exists:
+    # Safe insert with savepoint nesting: prevents any duplicate/constraint from breaking the whole batch
+    for txn in pending_txns:
+        try:
+            with session.begin_nested():
+                session.add(txn)
+                session.flush()
+            imported += 1
+        except IntegrityError:
             duplicates += 1
-            continue
+        except Exception as insert_err:
+            logger.warning("Failed to insert transaction for %s: %s", txn.merchant, insert_err)
+            ignored += 1
 
-        txn = Transaction(
-            user_id=user_id,
-            date=date_str,
-            amount=amount,
-            currency="INR",
-            type=txn_type,
-            merchant=merchant,
-            account_last4="----",
-            category=category,
-            source="sms",
-            sources="sms",
-            upi_ref=msg.sender or "SMS",
-            confidence="medium",
-            dedup_hash=dedup_h,
-        )
-        session.add(txn)
-        imported += 1
+    try:
+        session.commit()
+    except Exception as commit_err:
+        session.rollback()
+        logger.error("Final commit failed during SMS import: %s", commit_err)
 
-    session.commit()
-    logger.info("SMS bulk import: user=%s total=%d imported=%d dupes=%d ignored=%d",
-                user_id, total, imported, duplicates, ignored)
+    logger.info(
+        "SMS bulk import complete: user=%s total=%d imported=%d dupes=%d ignored=%d",
+        user_id, total, imported, duplicates, ignored,
+    )
 
     return {
         "status": "ok",
@@ -1503,7 +1554,7 @@ def api_sms_bulk_import(
         "imported": imported,
         "duplicates": duplicates,
         "ignored": ignored,
-        "message": f"Imported {imported} transactions from {total} SMS messages.",
+        "message": f"Successfully imported {imported} transactions ({duplicates} duplicates skipped, {ignored} non-financial skipped).",
     }
 
 
