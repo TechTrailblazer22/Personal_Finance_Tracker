@@ -53,6 +53,49 @@ export function AuthProvider({ children }) {
     setAuthTokenGetter(async () => token);
   }, [token]);
 
+  // Check URL for OAuth callbacks (Google OAuth / Auth0 redirect)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const hash = window.location.hash ? window.location.hash.substring(1) : '';
+    if (hash && (hash.includes('id_token=') || hash.includes('access_token='))) {
+      const params = new URLSearchParams(hash);
+      const idToken = params.get('id_token') || params.get('access_token');
+      if (idToken) {
+        try {
+          const parts = idToken.split('.');
+          if (parts.length === 3) {
+            const payload = JSON.parse(decodeURIComponent(escape(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))));
+            const email = payload.email || 'google.user@example.com';
+            const googleUser = {
+              sub: payload.sub || `google|${email}`,
+              name: payload.name || payload.nickname || email.split('@')[0],
+              email: email,
+              picture: payload.picture || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(email)}`,
+              provider: 'google',
+            };
+            setUser(googleUser);
+            setToken(idToken);
+            localStorage.setItem('nexus_auth_user', JSON.stringify(googleUser));
+            localStorage.setItem('nexus_auth_token', idToken);
+            window.history.replaceState(null, '', window.location.pathname);
+          }
+        } catch (e) {
+          console.error('Failed to decode OAuth callback token:', e);
+        }
+      }
+    }
+
+    // Capture OAuth error query/hash params if any
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(hash);
+    const oauthError = searchParams.get('error_description') || hashParams.get('error_description') || searchParams.get('error');
+    if (oauthError) {
+      setError(decodeURIComponent(oauthError));
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  }, []);
+
   // If a token was loaded from storage, verify it in the background
   useEffect(() => {
     if (!token) return;
@@ -121,6 +164,25 @@ export function AuthProvider({ children }) {
   };
 
   /**
+   * Login with Google (Cloud OAuth with Sandbox fallback)
+   */
+  const loginWithGoogle = () => {
+    setError(null);
+    const domain = import.meta.env.VITE_AUTH0_DOMAIN || 'dev-tpvqv1smr5acmli1.us.auth0.com';
+    const clientId = import.meta.env.VITE_AUTH0_CLIENT_ID || 'rxa0dhIV3PrURcrDhQHamDBAe9qoTzF4';
+
+    if (domain && clientId && !domain.includes('your-tenant') && !domain.includes('placeholder')) {
+      const redirectUri = encodeURIComponent(window.location.origin);
+      const authUrl = `https://${domain}/authorize?client_id=${clientId}&response_type=token%20id_token&redirect_uri=${redirectUri}&scope=openid%20profile%20email&connection=google-oauth2&nonce=${Date.now()}`;
+      window.location.href = authUrl;
+    } else {
+      loginWithDemo('google');
+    }
+  };
+
+  const signUpWithGoogle = loginWithGoogle;
+
+  /**
    * Demo one-click access
    */
   const loginWithDemo = (type = 'google') => {
@@ -130,9 +192,6 @@ export function AuthProvider({ children }) {
     localStorage.setItem('nexus_auth_user', JSON.stringify(demo));
     localStorage.setItem('nexus_auth_token', demo.token);
   };
-
-  const loginWithGoogle = () => loginWithDemo('google');
-  const signUpWithGoogle = () => loginWithDemo('google');
 
   const logout = () => {
     setUser(null);
@@ -157,8 +216,12 @@ export function AuthProvider({ children }) {
     loginWithDemo,
     logout,
     getToken: async () => token,
-    isAuth0Configured: false,
-    authConfig: { isConfigured: false },
+    isAuth0Configured: true,
+    authConfig: {
+      domain: import.meta.env.VITE_AUTH0_DOMAIN || 'dev-tpvqv1smr5acmli1.us.auth0.com',
+      clientId: import.meta.env.VITE_AUTH0_CLIENT_ID || 'rxa0dhIV3PrURcrDhQHamDBAe9qoTzF4',
+      isConfigured: true,
+    },
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
