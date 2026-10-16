@@ -36,9 +36,14 @@ class MainActivity : FlutterActivity() {
                         result.error("PERMISSION_DENIED", "SMS read permission not granted", null)
                         return@setMethodCallHandler
                     }
-                    val maxCount = call.argument<Int>("limit") ?: 1000
+                    val sinceMs = when (val s = call.argument<Any>("since_ms")) {
+                        is Number -> s.toLong()
+                        is String -> s.toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
+                    val maxCount = call.argument<Int>("limit") ?: 10000
                     try {
-                        val messages = readSmsMessages(maxCount)
+                        val messages = readSmsMessages(sinceMs, maxCount)
                         result.success(messages)
                     } catch (e: Exception) {
                         result.error("QUERY_ERROR", e.localizedMessage, null)
@@ -60,32 +65,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun readSmsMessages(limit: Int): List<Map<String, Any>> {
+    private fun readSmsMessages(sinceMs: Long, limit: Int): List<Map<String, Any>> {
         val list = mutableListOf<Map<String, Any>>()
         val uri = Telephony.Sms.Inbox.CONTENT_URI
         val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.THREAD_ID,
             Telephony.Sms.ADDRESS,
             Telephony.Sms.BODY,
             Telephony.Sms.DATE
         )
+        val selection = if (sinceMs > 0L) "${Telephony.Sms.DATE} >= ?" else null
+        val selectionArgs = if (sinceMs > 0L) arrayOf(sinceMs.toString()) else null
+
         val cursor = contentResolver.query(
             uri,
             projection,
-            null,
-            null,
+            selection,
+            selectionArgs,
             "${Telephony.Sms.DATE} DESC"
         )
         cursor?.use {
+            val idIdx = it.getColumnIndex(Telephony.Sms._ID)
+            val threadIdx = it.getColumnIndex(Telephony.Sms.THREAD_ID)
             val addressIdx = it.getColumnIndex(Telephony.Sms.ADDRESS)
             val bodyIdx = it.getColumnIndex(Telephony.Sms.BODY)
             val dateIdx = it.getColumnIndex(Telephony.Sms.DATE)
 
             while (it.moveToNext() && list.size < limit) {
+                val id = if (idIdx != -1) it.getLong(idIdx) else 0L
+                val threadId = if (threadIdx != -1) it.getLong(threadIdx) else 0L
                 val address = if (addressIdx != -1) it.getString(addressIdx) ?: "" else ""
                 val body = if (bodyIdx != -1) it.getString(bodyIdx) ?: "" else ""
                 val date = if (dateIdx != -1) it.getLong(dateIdx) else System.currentTimeMillis()
 
                 list.add(mapOf(
+                    "sms_id" to id,
+                    "thread_id" to threadId,
                     "sender" to address,
                     "body" to body,
                     "date" to date

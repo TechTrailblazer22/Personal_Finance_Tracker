@@ -15,7 +15,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
   bool _isLoading = false;
   String _statusText = '';
-  int _scanLimit = 1000;
+  String _selectedPeriod = '1m';
+  int _customMonths = 3;
   final TextEditingController _userIdController = TextEditingController(text: 'default_user');
 
   // Results
@@ -26,6 +27,40 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
   void dispose() {
     _userIdController.dispose();
     super.dispose();
+  }
+
+  int _calculateSinceEpochMs() {
+    final now = DateTime.now();
+    switch (_selectedPeriod) {
+      case '1w':
+        return now.subtract(const Duration(days: 7)).millisecondsSinceEpoch;
+      case '1m':
+        return now.subtract(const Duration(days: 30)).millisecondsSinceEpoch;
+      case '3m':
+        return now.subtract(const Duration(days: 90)).millisecondsSinceEpoch;
+      case '6m':
+        return now.subtract(const Duration(days: 180)).millisecondsSinceEpoch;
+      case '1y':
+        return now.subtract(const Duration(days: 365)).millisecondsSinceEpoch;
+      case 'custom':
+        return now.subtract(Duration(days: _customMonths * 30)).millisecondsSinceEpoch;
+      case 'all':
+      default:
+        return 0; // All time
+    }
+  }
+
+  String _getPeriodLabel() {
+    switch (_selectedPeriod) {
+      case '1w': return 'Past 1 Week';
+      case '1m': return 'Past 1 Month';
+      case '3m': return 'Past 3 Months';
+      case '6m': return 'Past 6 Months';
+      case '1y': return 'Past 1 Year';
+      case 'custom': return 'Past $_customMonths Months';
+      case 'all': return 'All Time';
+      default: return 'Selected Period';
+    }
   }
 
   Future<void> _startSmsImport() async {
@@ -47,15 +82,19 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
         }
       }
 
-      // 2. Query SMS messages via native ContentResolver
-      setState(() => _statusText = 'Scanning SMS inbox (up to $_scanLimit messages)...');
+      // 2. Query SMS messages via native ContentResolver by Date Range
+      final sinceMs = _calculateSinceEpochMs();
+      setState(() => _statusText = 'Scanning SMS inbox for ${_getPeriodLabel()}...');
       final List<dynamic>? rawMessages = await _smsChannel.invokeMethod<List<dynamic>>(
         'getSmsMessages',
-        {'limit': _scanLimit},
+        {
+          'since_ms': sinceMs,
+          'limit': 15000,
+        },
       );
 
       if (rawMessages == null || rawMessages.isEmpty) {
-        throw Exception('No SMS messages found on this device.');
+        throw Exception('No SMS messages found on this device in the ${_getPeriodLabel()} period.');
       }
 
       setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
@@ -77,6 +116,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           final sender = item['sender']?.toString() ?? '';
           final body = item['body']?.toString() ?? '';
           final date = item['date'] is int ? item['date'] as int : DateTime.now().millisecondsSinceEpoch;
+          final smsId = item['sms_id'] ?? 0;
+          final threadId = item['thread_id'] ?? 0;
 
           final trimmed = body.trim();
           if (trimmed.isNotEmpty) {
@@ -89,6 +130,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
                 'sender': sender,
                 'body': body,
                 'received_at': date,
+                'sms_id': smsId,
+                'thread_id': threadId,
               });
             }
           }
@@ -270,23 +313,59 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Scan Depth Limit
-            DropdownButtonFormField<int>(
-              initialValue: _scanLimit,
+            // Time Window Selector
+            DropdownButtonFormField<String>(
+              initialValue: _selectedPeriod,
               decoration: InputDecoration(
-                labelText: 'Messages Scan Depth',
-                prefixIcon: const Icon(Icons.filter_list),
+                labelText: 'Scan Time Window',
+                prefixIcon: const Icon(Icons.date_range),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
               items: const [
-                DropdownMenuItem(value: 300, child: Text('Last 300 SMS (~1-2 months)')),
-                DropdownMenuItem(value: 1000, child: Text('Last 1,000 SMS (~3-6 months)')),
-                DropdownMenuItem(value: 3000, child: Text('Last 3,000 SMS (~1-2 years)')),
+                DropdownMenuItem(value: '1w', child: Text('Past 1 Week (last 7 days)')),
+                DropdownMenuItem(value: '1m', child: Text('Past 1 Month (last 30 days)')),
+                DropdownMenuItem(value: '3m', child: Text('Past 3 Months (last 90 days)')),
+                DropdownMenuItem(value: '6m', child: Text('Past 6 Months (last 180 days)')),
+                DropdownMenuItem(value: '1y', child: Text('Past 1 Year (last 365 days)')),
+                DropdownMenuItem(value: 'custom', child: Text('Custom Period (N Months)...')),
+                DropdownMenuItem(value: 'all', child: Text('All Time (Entire Inbox)')),
               ],
               onChanged: (val) {
-                if (val != null) setState(() => _scanLimit = val);
+                if (val != null) setState(() => _selectedPeriod = val);
               },
             ),
+
+            if (_selectedPeriod == 'custom') ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceVariant.withAlpha(50),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('Scan Depth:', style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+                        Text('$_customMonths months (${_customMonths * 30} days)', style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.bold)),
+                      ],
+                    ),
+                    Slider(
+                      value: _customMonths.toDouble(),
+                      min: 1,
+                      max: 24,
+                      divisions: 23,
+                      label: '$_customMonths months',
+                      onChanged: (val) => setState(() => _customMonths = val.round()),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 24),
 
             // Action Button
