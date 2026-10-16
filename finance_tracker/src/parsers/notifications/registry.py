@@ -19,6 +19,7 @@ from src.parsers.notifications.generic_bank import GenericBankNotificationParser
 from src.parsers.notifications.gpay import GooglePayNotificationParser
 from src.parsers.notifications.paytm import PaytmNotificationParser
 from src.parsers.notifications.phonepe import PhonePeNotificationParser
+from src.parsers.sms_verifier import SmsVerifier
 
 logger = logging.getLogger("finance_tracker.parsers.notifications.registry")
 
@@ -37,6 +38,7 @@ class NotificationParserRegistry:
         self.ignore_keywords: list[str] = []
         self.parsers: list[BaseNotificationParser] = []
         self.ollama_fallback = OllamaFallbackParser()
+        self.sms_verifier = SmsVerifier()
 
         # Load allowlists and filter configurations
         self.load_config()
@@ -128,14 +130,21 @@ class NotificationParserRegistry:
 
     def is_ignored_non_transaction(self, title: str, text: str) -> bool:
         """Detect promotional, spam, scratch card, or non-transaction messages."""
-        combined = f"{title} {text}".lower()
+        combined = f"{title} {text}".strip()
+        combined_lower = combined.lower()
 
-        # Check configured ignore keywords
+        # 1. Check configured ignore keywords
         for kw in self.ignore_keywords:
-            if kw in combined:
+            if kw in combined_lower:
                 return True
 
+        # 2. Check smart promotional / ad pattern detector
+        is_promo, _ = self.sms_verifier.is_promotional_or_ad(combined)
+        if is_promo:
+            return True
+
         return False
+
 
     def parse(
         self,

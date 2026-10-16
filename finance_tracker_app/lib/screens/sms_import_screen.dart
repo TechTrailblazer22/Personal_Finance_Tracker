@@ -60,11 +60,17 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
       setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
 
-      // 3. Format & pre-filter for financial SMS
+      // 3. Format & pre-filter for financial SMS (excluding promotional scratch cards, loan ads, and payment requests)
       final financialPattern = RegExp(
         r'(?:\u20b9|rs\.?|inr|paid|debited|spent|credited|received|transferred|upi|a\/c|bal|bank|statement)',
         caseSensitive: false,
       );
+
+      final promoPattern = RegExp(
+        r"(?:scratch\s*card|scratch\s*reward|refer\s*and\s*earn|win\s*up\s*to|you\s*have\s*won|you've\s*won|congrats|pre[- ]?approved\s*loan|instant\s*loan|requested\s*money|has\s*requested|reminder\s*:\s*your\s*bill)",
+        caseSensitive: false,
+      );
+
 
       final List<Map<String, dynamic>> financialMessages = [];
       for (final item in rawMessages) {
@@ -73,15 +79,23 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           final body = item['body']?.toString() ?? '';
           final date = item['date'] is int ? item['date'] as int : DateTime.now().millisecondsSinceEpoch;
 
-          if (body.trim().isNotEmpty && financialPattern.hasMatch(body)) {
-            financialMessages.add({
-              'sender': sender,
-              'body': body,
-              'received_at': date,
-            });
+          final trimmed = body.trim();
+          if (trimmed.isNotEmpty && financialPattern.hasMatch(trimmed)) {
+            final isPromo = promoPattern.hasMatch(trimmed);
+            final hasClearDebit = RegExp(r'\b(?:debited|credited|transferred)\b', caseSensitive: false).hasMatch(trimmed);
+
+            // Keep only genuine financial messages, dropping pure promos
+            if (!isPromo || hasClearDebit) {
+              financialMessages.add({
+                'sender': sender,
+                'body': body,
+                'received_at': date,
+              });
+            }
           }
         }
       }
+
 
       if (financialMessages.isEmpty) {
         throw Exception('No financial/banking messages detected in the scanned ${rawMessages.length} SMS.');

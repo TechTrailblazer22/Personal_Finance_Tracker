@@ -64,6 +64,7 @@ from src.llm_fallback import OllamaFallbackParser
 from src.models import TransactionRecord
 from src.notifier import Notifier
 from src.parsers.notifications.registry import NotificationParserRegistry
+from src.parsers.sms_verifier import SmsVerifier
 
 load_dotenv()
 logger = logging.getLogger("finance_tracker.api")
@@ -81,6 +82,8 @@ SessionLocal = get_session_factory(engine)
 registry = NotificationParserRegistry()
 categorizer = Categorizer()
 notifier = Notifier()
+sms_verifier = SmsVerifier()
+
 
 
 def get_db_session() -> Any:
@@ -1442,33 +1445,21 @@ def api_sms_bulk_import(
     for msg in payload.messages:
         try:
             body = (msg.body or "").strip()
-            if not body or not _SMS_CURRENCY_RE.search(body):
+            sender = (msg.sender or "").strip()
+
+            # Smart classification: filters cashback ads, scratch cards, loan spam,
+            # and disambiguates phone numbers from payment amounts and UPI refs
+            classification = sms_verifier.classify_sms(text=body, sender=sender, use_llm=True)
+            if not classification.accepted or not classification.amount or classification.amount <= 0:
                 ignored += 1
                 continue
 
-            # Determine debit or credit
-            body_lower = body.lower()
-            txn_type = "credit" if any(w in body_lower for w in ("credited", "received", "credit")) else "debit"
-
-            # Extract amount
-            amt_match = _SMS_AMOUNT_RE.search(body)
-            if not amt_match:
-                ignored += 1
-                continue
-            try:
-                amount = float(amt_match.group(1).replace(",", ""))
-            except (ValueError, TypeError):
-                ignored += 1
-                continue
-
-            if amount <= 0:
-                ignored += 1
-                continue
-
-            # Extract merchant
-            merc_match = _SMS_MERCHANT_RE.search(body)
-            merchant = merc_match.group(1).strip().title() if merc_match else (msg.sender or "Bank")
-            merchant = merchant[:90] if merchant else "Bank"
+            amount = classification.amount
+            txn_type = classification.txn_type or "debit"
+            merchant = (classification.merchant or sender or "Bank")[:90]
+            account_last4 = classification.account_last4 or "----"
+            upi_ref = classification.upi_ref or (sender[:60] if sender else "SMS")
+            confidence = classification.confidence
 
             # Parse received date safely (ms vs seconds vs invalid)
             try:
@@ -1505,8 +1496,6 @@ def api_sms_bulk_import(
                 duplicates += 1
                 continue
 
-            sender_ref = (msg.sender or "SMS")[:60]
-
             txn = Transaction(
                 user_id=user_id,
                 date=date_str,
@@ -1514,12 +1503,12 @@ def api_sms_bulk_import(
                 currency="INR",
                 type=txn_type,
                 merchant=merchant,
-                account_last4="----",
+                account_last4=account_last4,
                 category=category,
                 source="sms",
                 sources="sms",
-                upi_ref=sender_ref,
-                confidence="medium",
+                upi_ref=upi_ref,
+                confidence=confidence,
                 dedup_hash=dedup_h,
             )
             pending_txns.append(txn)
@@ -1527,6 +1516,7 @@ def api_sms_bulk_import(
         except Exception as msg_err:
             logger.warning("Skipping malformed SMS item: %s", msg_err)
             ignored += 1
+
 
     # Safe insert with savepoint nesting: prevents any duplicate/constraint from breaking the whole batch
     for txn in pending_txns:
