@@ -27,10 +27,11 @@ export const BASE_URL = resolveBaseUrl();
 
 let tokenGetter = null;
 
-/**
- * Configure the function used to retrieve the current user's JWT access token.
- * Called by AuthProvider on initialization.
- */
+export function getActiveToken() {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('nexus_auth_token') || sessionStorage.getItem('nexus_auth_token') || null;
+}
+
 export function setAuthTokenGetter(getter) {
   tokenGetter = getter;
 }
@@ -38,15 +39,22 @@ export function setAuthTokenGetter(getter) {
 async function authFetch(url, options = {}) {
   const headers = { ...(options.headers || {}) };
 
+  let token = null;
   if (tokenGetter) {
     try {
-      const token = await tokenGetter();
-      if (token) {
-        headers['Authorization'] = `Bearer ${token}`;
-      }
+      token = await tokenGetter();
     } catch (err) {
       console.warn('Could not acquire auth token for request:', err);
     }
+  }
+
+  // Direct localStorage fallback to prevent tokenGetter race condition
+  if (!token) {
+    token = getActiveToken();
+  }
+
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
   }
 
   return fetch(url, { ...options, headers });
@@ -58,15 +66,23 @@ async function handleResponse(response) {
     const message = errorData.detail || `Request failed with status ${response.status}`;
 
     // Auto-clear expired or invalid session token on 401 Unauthorized
+    // ONLY for authenticated user sessions, NOT during login/register/config attempts
     if (response.status === 401) {
       if (typeof window !== 'undefined') {
-        const isAuthEndpoint = response.url && (response.url.includes('/auth/login') || response.url.includes('/auth/register'));
-        if (!isAuthEndpoint) {
-          localStorage.removeItem('nexus_auth_token');
-          localStorage.removeItem('nexus_auth_user');
-          sessionStorage.removeItem('nexus_auth_token');
-          sessionStorage.removeItem('nexus_auth_user');
-          window.dispatchEvent(new CustomEvent('auth:expired', { detail: message }));
+        const isAuthAttempt = response.url && (
+          response.url.includes('/auth/login') ||
+          response.url.includes('/auth/register') ||
+          response.url.includes('/auth/config')
+        );
+        if (!isAuthAttempt) {
+          const hadToken = getActiveToken();
+          if (hadToken && (message.includes('expired') || message.includes('Signature') || message.includes('Invalid authentication token'))) {
+            localStorage.removeItem('nexus_auth_token');
+            localStorage.removeItem('nexus_auth_user');
+            sessionStorage.removeItem('nexus_auth_token');
+            sessionStorage.removeItem('nexus_auth_user');
+            window.dispatchEvent(new CustomEvent('auth:expired', { detail: message }));
+          }
         }
       }
     }
@@ -76,8 +92,8 @@ async function handleResponse(response) {
   return response.json();
 }
 
-
 export const api = {
+
   // Authentication & Configuration
   async register({ name, email, password }) {
     const res = await fetch(`${BASE_URL}/auth/register`, {

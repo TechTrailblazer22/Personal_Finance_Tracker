@@ -106,9 +106,10 @@ export function AuthProvider({ children }) {
     return () => window.removeEventListener('auth:expired', handleAuthExpired);
   }, []);
 
-  // If a token was loaded from storage, verify it in the background
+  // Only verify session ONCE on initial page load if loaded from localStorage
   useEffect(() => {
-    if (!token) return;
+    const storedToken = localStorage.getItem('nexus_auth_token') || sessionStorage.getItem('nexus_auth_token');
+    if (!storedToken) return;
 
     let isMounted = true;
     api.getAuthMe()
@@ -121,16 +122,9 @@ export function AuthProvider({ children }) {
         }
       })
       .catch((err) => {
-        console.warn('Session verification notice:', err.message);
-        // If server says unauthorized or invalid token, clean up
+        console.warn('Initial session verification notice:', err.message);
         const msg = String(err.message || '');
-        if (
-          msg.includes('401') ||
-          msg.includes('expired') ||
-          msg.includes('Signature') ||
-          msg.includes('Invalid') ||
-          msg.includes('token')
-        ) {
+        if (msg.includes('401') || msg.includes('Invalid authentication token signature')) {
           logout();
         }
       });
@@ -138,7 +132,7 @@ export function AuthProvider({ children }) {
     return () => {
       isMounted = false;
     };
-  }, [token]);
+  }, []); // Run ONLY once on mount
 
 
   /**
@@ -149,10 +143,10 @@ export function AuthProvider({ children }) {
     try {
       const res = await api.register({ name, email, password });
       if (res?.token && res?.user) {
-        setUser(res.user);
-        setToken(res.token);
         localStorage.setItem('nexus_auth_user', JSON.stringify(res.user));
         localStorage.setItem('nexus_auth_token', res.token);
+        setUser(res.user);
+        setToken(res.token);
       }
       return res;
     } catch (err) {
@@ -169,10 +163,10 @@ export function AuthProvider({ children }) {
     try {
       const res = await api.login({ email, password });
       if (res?.token && res?.user) {
-        setUser(res.user);
-        setToken(res.token);
         localStorage.setItem('nexus_auth_user', JSON.stringify(res.user));
         localStorage.setItem('nexus_auth_token', res.token);
+        setUser(res.user);
+        setToken(res.token);
       }
       return res;
     } catch (err) {
@@ -180,6 +174,7 @@ export function AuthProvider({ children }) {
       throw err;
     }
   };
+
 
   /**
    * Login with Google (Cloud OAuth with Sandbox fallback)

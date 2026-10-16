@@ -17,7 +17,7 @@ import {
 import { useAuth } from '../auth/AuthProvider';
 
 export default function LoginPage() {
-  const { register, login, loginWithGoogle, signUpWithGoogle, loginWithDemo, error: contextError } = useAuth();
+  const { register, login, loginWithGoogle, signUpWithGoogle, loginWithDemo, error: contextError, setError: setContextError } = useAuth();
 
   const [mode, setMode] = useState('login'); // 'login' | 'signup'
   const [name, setName] = useState('');
@@ -27,14 +27,20 @@ export default function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
 
+  const clearAllErrors = () => {
+    setErrorMessage(null);
+    if (setContextError) setContextError(null);
+  };
+
   const activeError = errorMessage || contextError;
 
   const handleTabSwitch = (newMode) => {
     setMode(newMode);
-    setErrorMessage(null);
+    clearAllErrors();
   };
 
   const handleGoogleAuth = async () => {
+    clearAllErrors();
     try {
       setIsSubmitting(true);
       if (mode === 'signup') {
@@ -52,13 +58,14 @@ export default function LoginPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setErrorMessage(null);
+    clearAllErrors();
 
     const cleanEmail = email.trim();
     if (!cleanEmail) {
       setErrorMessage('Please enter your email address.');
       return;
     }
+
 
     if (!password) {
       setErrorMessage('Please enter your password.');
