@@ -96,6 +96,16 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  // Listen for global auth:expired events from api service
+  useEffect(() => {
+    const handleAuthExpired = (e) => {
+      logout();
+      setError('Your session has expired. Please log in again.');
+    };
+    window.addEventListener('auth:expired', handleAuthExpired);
+    return () => window.removeEventListener('auth:expired', handleAuthExpired);
+  }, []);
+
   // If a token was loaded from storage, verify it in the background
   useEffect(() => {
     if (!token) return;
@@ -113,7 +123,14 @@ export function AuthProvider({ children }) {
       .catch((err) => {
         console.warn('Session verification notice:', err.message);
         // If server says unauthorized or invalid token, clean up
-        if (err.message && (err.message.includes('401') || err.message.includes('Invalid or expired token'))) {
+        const msg = String(err.message || '');
+        if (
+          msg.includes('401') ||
+          msg.includes('expired') ||
+          msg.includes('Signature') ||
+          msg.includes('Invalid') ||
+          msg.includes('token')
+        ) {
           logout();
         }
       });
@@ -122,6 +139,7 @@ export function AuthProvider({ children }) {
       isMounted = false;
     };
   }, [token]);
+
 
   /**
    * Register a new user account with Name, Email, and Password.

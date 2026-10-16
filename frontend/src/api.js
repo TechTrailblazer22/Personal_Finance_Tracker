@@ -55,10 +55,27 @@ async function authFetch(url, options = {}) {
 async function handleResponse(response) {
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || `Request failed with status ${response.status}`);
+    const message = errorData.detail || `Request failed with status ${response.status}`;
+
+    // Auto-clear expired or invalid session token on 401 Unauthorized
+    if (response.status === 401) {
+      if (typeof window !== 'undefined') {
+        const isAuthEndpoint = response.url && (response.url.includes('/auth/login') || response.url.includes('/auth/register'));
+        if (!isAuthEndpoint) {
+          localStorage.removeItem('nexus_auth_token');
+          localStorage.removeItem('nexus_auth_user');
+          sessionStorage.removeItem('nexus_auth_token');
+          sessionStorage.removeItem('nexus_auth_user');
+          window.dispatchEvent(new CustomEvent('auth:expired', { detail: message }));
+        }
+      }
+    }
+
+    throw new Error(message);
   }
   return response.json();
 }
+
 
 export const api = {
   // Authentication & Configuration

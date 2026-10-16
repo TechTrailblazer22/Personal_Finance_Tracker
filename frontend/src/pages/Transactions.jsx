@@ -35,10 +35,15 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         limit: 200,
       });
       setTransactions(data.items || []);
-      if (data.categories) setCategories(data.categories);
     } catch (err) {
-      if (!silent) onShowToast?.(`Error loading transactions: ${err.message}`, 'error');
+      if (!silent) {
+        const msg = String(err?.message || '');
+        if (!msg.includes('expired') && !msg.includes('401') && !msg.includes('Invalid authentication token')) {
+          onShowToast?.(`Error loading transactions: ${msg}`, 'error');
+        }
+      }
     } finally {
+
       if (!silent) setLoading(false);
     }
   };

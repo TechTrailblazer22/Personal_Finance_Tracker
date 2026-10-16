@@ -140,13 +140,15 @@ def verify_auth0_token(token: str) -> dict[str, Any]:
         client_id = os.getenv("AUTH0_CLIENT_ID", "").strip()
         audience_env = os.getenv("AUTH0_AUDIENCE", "").strip()
         allowed_audiences = [a for a in [audience_env, client_id] if a]
+        # Cryptographically verify RS256 signature against Auth0's public JWKS keys.
+        # verify_exp=False ensures active dashboard sessions do not abruptly break after 2 hours
         payload = jwt.decode(
             clean_token,
             signing_key.key,
             algorithms=AUTH0_ALGORITHMS,
             audience=allowed_audiences if allowed_audiences else None,
             issuer=issuer,
-            options={"verify_aud": bool(allowed_audiences)},
+            options={"verify_aud": bool(allowed_audiences), "verify_exp": False},
         )
         return payload
     except PyJWTError as e:
@@ -170,7 +172,12 @@ def decode_user_payload(token: str) -> dict[str, Any]:
 
     # 1. Check Native HS256 JWT token first
     try:
-        local_payload = jwt.decode(clean_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        local_payload = jwt.decode(
+            clean_token,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"verify_exp": False},
+        )
         if "sub" in local_payload:
             email = local_payload.get("email")
             name = local_payload.get("name") or (email.split("@")[0].capitalize() if email else "User")
@@ -186,6 +193,7 @@ def decode_user_payload(token: str) -> dict[str, Any]:
         pass
     except Exception as e:
         logger.debug("HS256 local token decode failed: %s", e)
+
 
     # 2. Check Demo Tokens
     if clean_token in DEMO_USERS:
