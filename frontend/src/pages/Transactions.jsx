@@ -35,7 +35,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         category: categoryFilter,
         source: sourceFilter,
         time_range: timeRange,
-        limit: 300,
+        limit: 1000,
       });
       setTransactions(data.items || []);
       setPeriodSummary(data.period_summary || null);

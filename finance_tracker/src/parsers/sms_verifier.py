@@ -56,11 +56,18 @@ MONTH_NAME_TO_NUM = {
 # Strong debit/credit movement keywords
 POSITIVE_VERB_RE = re.compile(
     r'\b('
-    r'debited|debited\s+with|debited\s+by|'
-    r'credited|credited\s+with|credited\s+by|'
-    r'paid|sent|transferred|withdrawn|recharged|deposited|deducted|spent|'
-    r'charged|auto[- ]?debit(?:ed)?|auto[- ]?pay(?:ment)?|'
-    r'purchase(?:d)?|txn\s+of\s+(?:rs|inr|₹)'
+    r'debited(?:\s+(?:with|by|for|from|to))?|debit\s+(?:of|alert)|debit(?!\s+card)|'
+    r'credited(?:\s+(?:with|by|for|to|into))?|credit\s+(?:of|alert)|'
+    r'paid(?:\s+(?:for|to|at|via|with))?|payment(?:\s+(?:of|for|to|at|successful|received))?|'
+    r'received(?:\s+(?:from|via|in|into))?|'
+    r'sent(?:\s+(?:to|for|via))?|transferred(?:\s+(?:to|from|via))?|transfer(?:\s+(?:of|to|from))?|'
+    r'spent(?:\s+(?:on|at|for))?|spend(?:\s+of)?|purchase(?:d)?(?:\s+(?:of|at|on))?|order(?:\s+(?:of|for|placed))?|'
+    r'used(?:\s+(?:your\s+card|for|at))?|using(?:\s+(?:your\s+card|your|card))?|card\s+(?:was\s+)?used|'
+    r'deducted(?:\s+(?:for|from))?|deduction|withdrawn(?:\s+(?:from|at))?|withdrawal|recharged?|'
+    r'deposited(?:\s+(?:into|to))?|deposit|refund(?:ed)?(?:\s+(?:of|for|processed|credited))?|cashback(?:\s+(?:of|credited))?|'
+    r'charged|charge\s+of|auto[- ]?debit(?:ed)?|auto[- ]?pay(?:ment)?|'
+    r'transaction(?:\s+(?:of|done|made|at|on))?|txn(?:\s+(?:of|done|id))?|'
+    r'was\s+successful|successfully\s+(?:paid|transferred|debited|credited|processed)'
     r')\b',
     re.IGNORECASE,
 )
@@ -78,27 +85,24 @@ AVL_BAL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# UPI / Reference numbers
+# UPI / Reference numbers (accepts 6-22 chars reference IDs)
 UPI_REF_RE = re.compile(
-    r'\b(?:upi(?:\s*ref)?|rrn|ref(?:\s*no\.?)?|txn(?:\s*id)?|imps(?:\s*ref)?|utr)\s*[\:\#\-\s]*([A-Za-z0-9]{8,22})\b',
+    r'\b(?:upi(?:\s*ref)?|rrn|ref(?:\s*no\.?)?|txn(?:\s*id)?|imps(?:\s*ref)?|utr)\s*[\:\#\-\s]*([A-Za-z0-9]{6,22})\b',
     re.IGNORECASE,
 )
 
-# Credit Limit / Card Offer / Loan Pitch Patterns (marketing, NOT transactions!)
+# Credit Limit / Card Offer / Loan Pitch Patterns (marketing offers, NOT transactions!)
 CREDIT_LIMIT_OFFER_PATTERNS = [
-    re.compile(r'\b(?:credit\s+limit|card\s+limit|pre[- ]?approved\s+limit)\s*(?:is|of|upto|up\s+to|increased|enhanced)?\b', re.IGNORECASE),
-    re.compile(r'\bcard\s+(?:with|having)\s+(?:up\s+to|upto|limit)\b', re.IGNORECASE),
-    re.compile(r'\b(?:tata\s+neu|flipkart\s+axis|amazon\s+pay\s+icici)\s+card.*?\b(?:available|limit|approved)\b', re.IGNORECASE),
-    re.compile(r'\b(?:is|are)\s+(?:now\s+)?available\s+(?:for\s+you|to\s+you|on\s+your)?\b', re.IGNORECASE),
+    re.compile(r'\bcard\s+(?:with|having)\s+(?:up\s+to|upto)\s+(?:rs\.?|₹|inr)?\s*[\d,]+.*?\bis\s+(?:now\s+)?available\b', re.IGNORECASE),
+    re.compile(r'\b(?:tata\s+neu|flipkart\s+axis|amazon\s+pay\s+icici)\s+card.*?\b(?:is\s+)?available\b', re.IGNORECASE),
     re.compile(r'\b(?:pre[- ]?approved|pre[- ]?qualified)\s+(?:for|credit|card|loan)\b', re.IGNORECASE),
     re.compile(r'\b(?:eligible\s+for|qualified\s+for)\s+(?:a\s+)?(?:loan|card|credit)\b', re.IGNORECASE),
     re.compile(r'\bactivate\s+(?:your|this)\s+card\b', re.IGNORECASE),
     re.compile(r'\bcard\s+(?:is\s+)?(?:ready|dispatched|delivered|shipped|approved)\b', re.IGNORECASE),
     re.compile(r'\b(?:instant|personal|home|car|gold|business)\s+loan\s+(?:of|upto|up\s+to|available|approved|disbursed\s+in)\b', re.IGNORECASE),
     re.compile(r'\bavail\s+(?:up\s+to|upto)\s+(?:rs\.?|₹|inr)\b', re.IGNORECASE),
-    re.compile(r'(?:rs\.?|₹|inr)\s*[\d,]+.*?\bis\s+(?:now\s+)?available\b', re.IGNORECASE),
-    re.compile(r'\bavailable.*?(?:rs\.?|₹|inr)\s*[\d,]+', re.IGNORECASE),
     re.compile(r'\b(?:upgrade\s+your\s+card|get\s+free\s+card|lifetime\s+free\s+card)\b', re.IGNORECASE),
+    re.compile(r'\bcredit\s+limit\s+(?:has\s+been\s+)?(?:increased|enhanced)\s+to\b', re.IGNORECASE),
     re.compile(r'\b(?:statement\s+for\s+(?:your\s+)?(?:card|account)|statement\s+is\s+generated|min(?:imum)?\s+amount\s+due|payment\s+due\s+date)\b', re.IGNORECASE),
 ]
 
@@ -236,28 +240,29 @@ class SmsVerifier:
         # Step 2: Determine transaction direction (debit vs credit)
         lower_t = masked_text.lower()
         txn_type = "debit"
-        if any(w in lower_t for w in ("credited to", "credited with", "received rs", "deposited into", "credit of")):
+        if any(w in lower_t for w in ("credited", "credit of", "credit alert", "received", "deposited", "refund", "cashback")):
             txn_type = "credit"
-        elif any(w in lower_t for w in ("debited", "debited for", "paid", "sent", "transferred", "withdrawn", "spent")):
+        elif any(w in lower_t for w in ("debited", "paid", "payment", "sent", "spent", "purchase", "deducted", "withdrawn", "used your", "transferred to", "transfer to")):
             txn_type = "debit"
-        elif "credited" in lower_t:
-            txn_type = "credit"
 
         # Step 3: Remove 'Avl Bal / Available Balance' phrases temporarily to avoid picking balance
         text_without_bal = AVL_BAL_RE.sub(" [BALANCE_OMITTED] ", masked_text)
 
         # Step 4: Strict regex for transaction amount
         # Matches patterns like:
-        # - debited with Rs. 450.00
-        # - Rs 1,299 debited
-        # - paid ₹500
-        # - INR 2,500.50 transferred
+        # - debited with Rs. 450.00 / payment of Rs 150 / transfer of INR 2000
+        # - Rs 1,299 debited / ₹1,200 paid / 1000 received
+        # - paid ₹500 / spent INR 3200 / used for INR 850
         patterns = [
-            # Action + currency + amount: e.g. "debited by Rs 450.00", "paid ₹ 120"
-            r'(?:debited|credited|paid|spent|transferred|withdrawn|sent|received)\s+(?:for\s+|with\s+|by\s+|of\s+)?(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)',
-            # Currency + amount + action: e.g. "Rs. 450.00 debited", "₹1,200 paid"
-            r'(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:has\s+been\s+)?(?:debited|credited|paid|spent|transferred|withdrawn|sent|deducted)',
-            # General currency prefix: "Rs. 450" or "₹450.50"
+            # Action + currency + amount: e.g. "debited by Rs 450.00", "paid ₹ 120", "payment of Rs 150", "transfer of INR 2000"
+            r'(?:debited|credited|paid|payment|spent|transferred|transfer|withdrawn|sent|received|refund|purchase|order|txn|transaction)\s+(?:for\s+|with\s+|by\s+|of\s+)?(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)',
+            # Currency + amount + action: e.g. "Rs. 450.00 debited", "₹1,200 paid", "INR 2,000 transferred"
+            r'(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)\s*(?:has\s+been\s+)?(?:debited|credited|paid|spent|transferred|withdrawn|sent|deducted|received|refunded)',
+            # Direct action + number (e.g. SBI UPI: "debited by 150.0", "credited by 500.00")
+            r'(?:debited\s+by|debited\s+with|debited\s+for|credited\s+by|credited\s+with)\s+([\d,]+(?:\.\d{1,2})?)',
+            # Card spend pattern (e.g. "used for INR 850.00", "SBI Card ending 4455 for Rs. 3,200.00", "spent ... for INR 1250")
+            r'(?:card.*?for|used.*?for|spent.*?for)\s+(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)',
+            # General currency prefix: "Rs. 450", "₹450.50", "INR 1,200"
             r'(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d{1,2})?)',
             # Amount with suffix: "450.00 INR" or "450/-"
             r'([\d,]+(?:\.\d{1,2})?)\s*(?:\/\-|inr)',
@@ -449,42 +454,31 @@ class SmsVerifier:
                 if pat.search(t_lower):
                     return True, "bill_due_reminder"
 
-        # 3. Credit limit / card availability / loan pitch patterns (Tata Neu Card, credit limit increase, etc.)
+        # Check if message has a genuine money movement action verb
+        has_real_action = bool(
+            re.search(
+                r'\b(?:debited|credited|paid|payment|sent|received|spent|spend|withdrawn|withdrawal|recharged|deposited|deducted|charged|auto[- ]?debit|auto[- ]?pay|purchase|purchased|used|using|refund|cashback|transaction|txn)\b',
+                t_lower
+            )
+        )
+
+        # 3. Credit limit / card availability / loan pitch patterns (Tata Neu Card, loan ads, etc.)
         for pat in CREDIT_LIMIT_OFFER_PATTERNS:
             if pat.search(t_lower):
-                # Verify if this message ALSO has a real debit sentence
-                has_clear_debit = bool(
-                    re.search(
-                        r'\b(?:debited|paid|transferred)\b.*?\b(?:a\/c|account|card)\b',
-                        t_lower
-                    ) or re.search(
-                        r'\b(?:a\/c|account|card)\b.*?\b(?:debited|credited)\b',
-                        t_lower
-                    )
-                )
-                if not has_clear_debit:
+                # If this message has a confirmed debit/credit/spend action, keep it!
+                if not has_real_action:
                     return True, "credit_limit_or_card_offer"
 
         # 4. Hard promotional patterns (scratch cards, referral, loan ads)
         for pat in HARD_PROMO_PATTERNS:
             if pat.search(t_lower):
-                # Verify if this message ALSO has a real debit sentence
-                has_clear_debit = bool(
-                    re.search(
-                        r'\b(?:debited|paid|transferred)\b.*?\b(?:a\/c|account|card)\b',
-                        t_lower
-                    ) or re.search(
-                        r'\b(?:a\/c|account|card)\b.*?\b(?:debited|credited)\b',
-                        t_lower
-                    )
-                )
-                if not has_clear_debit:
+                if not has_real_action:
                     return True, f"promo_pattern_{pat.pattern[:20]}"
 
         # 5. Pure cashback messages without bank debit/credit
         if "cashback" in t_lower:
             has_bank_debit = bool(re.search(r'\b(debited|a\/c|acct|avl bal)\b', t_lower))
-            if not has_bank_debit:
+            if not has_bank_debit and not has_real_action:
                 return True, "cashback_ad"
 
         return False, ""
@@ -495,11 +489,12 @@ class SmsVerifier:
 
         has_verb = bool(POSITIVE_VERB_RE.search(t_lower))
         has_acct = bool(ACCOUNT_SIGNAL_RE.search(t_lower))
-        has_bal = bool(AVL_BAL_RE.search(t_lower))
+        has_bal = bool(AVL_BAL_RE.search(t_lower)) or bool(re.search(r'\b(?:bal|balance|avl\s*lmt|limit)\b', t_lower))
         has_upi = bool(UPI_REF_RE.search(t_lower))
+        has_provider = bool(re.search(r'\b(paytm|phonepe|gpay|google\s*pay|upi|bhim|cred|amazon\s*pay|card|bank|wallet|imps|neft|rtgs|sbi|hdfc|icici|axis|kotak|pnb|bob|boi|canara|union|idfc|rbl|indusind|federal|airtel|jio|vi|vodafone|bsnl|tatasky|bill)\b', t_lower))
 
-        # Real banking SMS MUST have an action verb AND (account OR balance OR upi ref)
-        return (has_verb and (has_acct or has_bal or has_upi)) or (has_acct and has_bal and has_verb)
+        # Real banking SMS MUST have an action verb AND (account OR balance OR upi ref OR provider)
+        return (has_verb and (has_acct or has_bal or has_upi or has_provider)) or (has_acct and has_bal and has_verb)
 
     # --------------------------------------------------------------------------
     # Layer 2: LLM Verification for Ambiguous Messages

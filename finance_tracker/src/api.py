@@ -867,16 +867,20 @@ def api_get_transactions(
     time_range: Optional[str] = Query(None, description="Time range: 1w, 1m, 3m, 6m, 1y, all"),
     start_date: Optional[str] = Query(None, description="Filter start date YYYY-MM-DD"),
     end_date: Optional[str] = Query(None, description="Filter end date YYYY-MM-DD"),
-    limit: int = Query(100, ge=1, le=1000),
+    limit: int = Query(500, ge=1, le=5000),
     offset: int = Query(0, ge=0),
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Query transactions with comprehensive filtering, sorting, and user data isolation."""
     user_id = current_user.get("sub", "default_user")
+    user_email = current_user.get("email", "")
+    allowed_users = {user_id, "default_user"}
+    if user_email:
+        allowed_users.add(user_email)
     stmt = (
         select(Transaction)
-        .where(Transaction.user_id.in_([user_id, "default_user"]))
+        .where(Transaction.user_id.in_(list(allowed_users)))
         .order_by(Transaction.date.desc(), Transaction.id.desc())
     )
     records = list(session.scalars(stmt).all())
@@ -1526,15 +1530,18 @@ def api_sms_bulk_import(
 
             dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|{unique_ref}|sms"
             dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
+            legacy_dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
+            legacy_dedup_h = hashlib.sha256(legacy_dedup_raw.encode("utf-8")).hexdigest()
 
             # 1. In-batch duplicate check
-            if dedup_h in seen_hashes:
+            if dedup_h in seen_hashes or legacy_dedup_h in seen_hashes:
                 duplicates += 1
                 continue
             seen_hashes.add(dedup_h)
+            seen_hashes.add(legacy_dedup_h)
 
-            # 2. Database duplicate check
-            exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
+            # 2. Database duplicate check (checks both unique timestamp/ref hash and legacy hash)
+            exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash.in_([dedup_h, legacy_dedup_h])))
             if exists:
                 duplicates += 1
                 continue

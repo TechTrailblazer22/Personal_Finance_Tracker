@@ -15,7 +15,7 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
   bool _isLoading = false;
   String _statusText = '';
-  String _selectedPeriod = '1m';
+  String _selectedPeriod = 'all';
   int _customMonths = 3;
   final TextEditingController _userIdController = TextEditingController(text: 'default_user');
 
@@ -99,14 +99,20 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
       setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
 
-      // 3. Format & pre-filter for financial SMS (excluding promotional scratch cards, card limit ads, loan spam, and payment requests)
-      final movementPattern = RegExp(
-        r'\b(?:debited|credited|transferred|paid|spent|withdrawn|recharged|deposited|deducted|auto[- ]?debit)\b',
+      // 3. Format & pre-filter for financial SMS (broad and inclusive so no real bank alert is lost)
+      final financialPattern = RegExp(
+        r'(?:\u20b9|rs\.?|inr|paid|payment|debited|spent|spend|credited|received|transferred|transfer|upi|a\/c|account|bal|bank|statement|sent|withdrawn|withdrawal|using|used|card|wallet|order|refund|cashback|emi|salary|txn|transaction|auto[- ]?debit)',
         caseSensitive: false,
       );
 
-      final promoPattern = RegExp(
-        r"(?:scratch\s*card|scratch\s*reward|refer\s*and\s*earn|win\s*up\s*to|you\s*have\s*won|you've\s*won|congrats|pre[- ]?approved|instant\s*loan|personal\s*loan|requested\s*money|has\s*requested|reminder\s*:\s*your\s*bill|card\s*with\s*(?:up\s*to|upto|limit)|credit\s*limit|card\s*limit|is\s*available|are\s*available|eligible\s*for|activate\s*your\s*card|avail\s*up\s*to)",
+      // Obvious spam / scam patterns (without real financial movement)
+      final pureAdPattern = RegExp(
+        r"(?:scratch\s*reward|win\s*up\s*to|you\s*have\s*won|you've\s*won|spin\s*and\s*win|lucky\s*draw|tap\s*to\s*claim|apply\s*for\s*(?:instant|personal)?\s*loan|requested\s*money|has\s*requested)",
+        caseSensitive: false,
+      );
+
+      final movementPattern = RegExp(
+        r'\b(?:debited|credited|transferred|transfer|paid|payment|spent|withdrawn|recharged|deposited|deducted|received|sent|purchase|purchased|using|used|order|refund|cashback|emi)\b',
         caseSensitive: false,
       );
 
@@ -120,12 +126,12 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           final threadId = item['thread_id'] ?? 0;
 
           final trimmed = body.trim();
-          if (trimmed.isNotEmpty) {
+          if (trimmed.isNotEmpty && financialPattern.hasMatch(trimmed)) {
+            final isPureAd = pureAdPattern.hasMatch(trimmed);
             final hasMovement = movementPattern.hasMatch(trimmed);
-            final isPromo = promoPattern.hasMatch(trimmed);
 
-            // Mandatory requirement: Must have a clear movement verb and must NOT be a pure promo/card offer
-            if (hasMovement && !isPromo) {
+            // Keep all financial messages; only drop obvious lottery/scam spam if it has zero movement
+            if (!isPureAd || hasMovement) {
               financialMessages.add({
                 'sender': sender,
                 'body': body,
