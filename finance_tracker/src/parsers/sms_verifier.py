@@ -11,11 +11,12 @@ Distinguishes genuine personal bank/UPI debit & credit transactions from:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import json
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Optional, Union
 import requests
 
 from dotenv import load_dotenv
@@ -40,13 +41,27 @@ HELPLINE_RE = re.compile(
 )
 
 # ------------------------------------------------------------------------------
+# Indian Bank SMS Date Patterns & Month Lookup
+# ------------------------------------------------------------------------------
+
+MONTH_NAME_TO_NUM = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+# ------------------------------------------------------------------------------
 # Transaction vs Promotional Patterns
 # ------------------------------------------------------------------------------
 
 # Strong debit/credit movement keywords
 POSITIVE_VERB_RE = re.compile(
-    r'\b(debited|debited\s+with|debited\s+by|credited|credited\s+with|'
-    r'paid|sent|transferred|withdrawn|recharged|deposited|deducted|spent|auto[- ]?debit)\b',
+    r'\b('
+    r'debited|debited\s+with|debited\s+by|'
+    r'credited|credited\s+with|credited\s+by|'
+    r'paid|sent|transferred|withdrawn|recharged|deposited|deducted|spent|'
+    r'charged|auto[- ]?debit(?:ed)?|auto[- ]?pay(?:ment)?|'
+    r'purchase(?:d)?|txn\s+of\s+(?:rs|inr|₹)'
+    r')\b',
     re.IGNORECASE,
 )
 
@@ -68,6 +83,24 @@ UPI_REF_RE = re.compile(
     r'\b(?:upi(?:\s*ref)?|rrn|ref(?:\s*no\.?)?|txn(?:\s*id)?|imps(?:\s*ref)?|utr)\s*[\:\#\-\s]*([A-Za-z0-9]{8,22})\b',
     re.IGNORECASE,
 )
+
+# Credit Limit / Card Offer / Loan Pitch Patterns (marketing, NOT transactions!)
+CREDIT_LIMIT_OFFER_PATTERNS = [
+    re.compile(r'\b(?:credit\s+limit|card\s+limit|pre[- ]?approved\s+limit)\s*(?:is|of|upto|up\s+to|increased|enhanced)?\b', re.IGNORECASE),
+    re.compile(r'\bcard\s+(?:with|having)\s+(?:up\s+to|upto|limit)\b', re.IGNORECASE),
+    re.compile(r'\b(?:tata\s+neu|flipkart\s+axis|amazon\s+pay\s+icici)\s+card.*?\b(?:available|limit|approved)\b', re.IGNORECASE),
+    re.compile(r'\b(?:is|are)\s+(?:now\s+)?available\s+(?:for\s+you|to\s+you|on\s+your)?\b', re.IGNORECASE),
+    re.compile(r'\b(?:pre[- ]?approved|pre[- ]?qualified)\s+(?:for|credit|card|loan)\b', re.IGNORECASE),
+    re.compile(r'\b(?:eligible\s+for|qualified\s+for)\s+(?:a\s+)?(?:loan|card|credit)\b', re.IGNORECASE),
+    re.compile(r'\bactivate\s+(?:your|this)\s+card\b', re.IGNORECASE),
+    re.compile(r'\bcard\s+(?:is\s+)?(?:ready|dispatched|delivered|shipped|approved)\b', re.IGNORECASE),
+    re.compile(r'\b(?:instant|personal|home|car|gold|business)\s+loan\s+(?:of|upto|up\s+to|available|approved|disbursed\s+in)\b', re.IGNORECASE),
+    re.compile(r'\bavail\s+(?:up\s+to|upto)\s+(?:rs\.?|₹|inr)\b', re.IGNORECASE),
+    re.compile(r'(?:rs\.?|₹|inr)\s*[\d,]+.*?\bis\s+(?:now\s+)?available\b', re.IGNORECASE),
+    re.compile(r'\bavailable.*?(?:rs\.?|₹|inr)\s*[\d,]+', re.IGNORECASE),
+    re.compile(r'\b(?:upgrade\s+your\s+card|get\s+free\s+card|lifetime\s+free\s+card)\b', re.IGNORECASE),
+    re.compile(r'\b(?:statement\s+for\s+(?:your\s+)?(?:card|account)|statement\s+is\s+generated|min(?:imum)?\s+amount\s+due|payment\s+due\s+date)\b', re.IGNORECASE),
+]
 
 # Hard-kill promotional keywords (if message contains only these without verified debit/credit)
 HARD_PROMO_PATTERNS = [
@@ -113,6 +146,7 @@ class SmsClassification:
     merchant: Optional[str] = None
     account_last4: Optional[str] = None
     upi_ref: Optional[str] = None
+    date: Optional[str] = None  # ISO format YYYY-MM-DD
     confidence: str = "medium"  # "high" | "medium" | "low"
     rejection_reason: Optional[str] = None
     used_llm: bool = False
@@ -278,6 +312,127 @@ class SmsVerifier:
 
         return sender[:30] if sender else "Bank Transaction"
 
+    @staticmethod
+    def extract_date_from_body(
+        text: str, fallback_ts: Optional[Union[int, float, str]] = None
+    ) -> str:
+        """Extract transaction date from SMS body, falling back to delivery timestamp.
+
+        Tries 8 Indian bank SMS date patterns. Validates sanity (day, month, year 2015-now+1).
+        Returns ISO date string 'YYYY-MM-DD'.
+        """
+        now = datetime.now(timezone.utc)
+        current_year = now.year
+
+        # 1. Day - MonthName - Year (e.g. "on 14-Oct-26", "14-Oct-2026", "14 Oct 2026", "14/Oct/26")
+        m1 = re.search(r'\b(?:on\s+)?(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})\b', text, re.IGNORECASE)
+        if m1:
+            try:
+                day = int(m1.group(1))
+                mon_str = m1.group(2).lower()[:3]
+                year = int(m1.group(3))
+                if year < 100:
+                    year += 2000
+                mon = MONTH_NAME_TO_NUM.get(mon_str)
+                if mon and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # 2. No delimiter DayMonthYear (e.g. "14OCT26", "14OCT2026", "on 14OCT26")
+        m2 = re.search(r'\b(?:on\s+)?(\d{1,2})([A-Za-z]{3})(\d{2,4})\b', text, re.IGNORECASE)
+        if m2:
+            try:
+                day = int(m2.group(1))
+                mon_str = m2.group(2).lower()[:3]
+                year = int(m2.group(3))
+                if year < 100:
+                    year += 2000
+                mon = MONTH_NAME_TO_NUM.get(mon_str)
+                if mon and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # 3. MonthName Day, Year (e.g. "Oct 14, 2026", "October 14, 2026")
+        m3 = re.search(r'\b(?:on\s+)?([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{2,4})\b', text, re.IGNORECASE)
+        if m3:
+            try:
+                mon_str = m3.group(1).lower()[:3]
+                day = int(m3.group(2))
+                year = int(m3.group(3))
+                if year < 100:
+                    year += 2000
+                mon = MONTH_NAME_TO_NUM.get(mon_str)
+                if mon and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # 4. Explicit 'on DD/MM/YY' or 'on DD-MM-YYYY'
+        m4 = re.search(r'\bon\s+(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2,4})\b', text, re.IGNORECASE)
+        if m4:
+            try:
+                day = int(m4.group(1))
+                mon = int(m4.group(2))
+                year = int(m4.group(3))
+                if year < 100:
+                    year += 2000
+                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # 5. ISO format YYYY-MM-DD
+        m5 = re.search(r'\b(20\d{2})[/\-](\d{1,2})[/\-](\d{1,2})\b', text)
+        if m5:
+            try:
+                year = int(m5.group(1))
+                mon = int(m5.group(2))
+                day = int(m5.group(3))
+                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # 6. Standalone DD/MM/YYYY or DD-MM-YYYY (4-digit year)
+        m6 = re.search(r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](20\d{2})\b', text)
+        if m6:
+            try:
+                day = int(m6.group(1))
+                mon = int(m6.group(2))
+                year = int(m6.group(3))
+                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # 7. Standalone DD-MM-YY or DD/MM/YY (2-digit year)
+        m7 = re.search(r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2})\b', text)
+        if m7:
+            try:
+                day = int(m7.group(1))
+                mon = int(m7.group(2))
+                year = int(m7.group(3)) + 2000
+                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
+                    return f"{year:04d}-{mon:02d}-{day:02d}"
+            except Exception:
+                pass
+
+        # Fallback to delivery timestamp
+        if fallback_ts is not None:
+            try:
+                raw_ts = float(fallback_ts)
+                if raw_ts > 1e11:  # milliseconds
+                    raw_ts /= 1000.0
+                if 0 < raw_ts < 4e9:
+                    dt = datetime.fromtimestamp(raw_ts, tz=timezone.utc)
+                    return dt.strftime("%Y-%m-%d")
+            except Exception:
+                pass
+
+        return now.strftime("%Y-%m-%d")
+
     def is_promotional_or_ad(self, text: str) -> tuple[bool, str]:
         """Check if message is a promotional ad, cashback offer, scratch card, or loan pitch."""
         t_lower = text.lower()
@@ -294,11 +449,26 @@ class SmsVerifier:
                 if pat.search(t_lower):
                     return True, "bill_due_reminder"
 
-        # 3. Hard promotional patterns (scratch cards, referral, loan ads)
+        # 3. Credit limit / card availability / loan pitch patterns (Tata Neu Card, credit limit increase, etc.)
+        for pat in CREDIT_LIMIT_OFFER_PATTERNS:
+            if pat.search(t_lower):
+                # Verify if this message ALSO has a real debit sentence
+                has_clear_debit = bool(
+                    re.search(
+                        r'\b(?:debited|paid|transferred)\b.*?\b(?:a\/c|account|card)\b',
+                        t_lower
+                    ) or re.search(
+                        r'\b(?:a\/c|account|card)\b.*?\b(?:debited|credited)\b',
+                        t_lower
+                    )
+                )
+                if not has_clear_debit:
+                    return True, "credit_limit_or_card_offer"
+
+        # 4. Hard promotional patterns (scratch cards, referral, loan ads)
         for pat in HARD_PROMO_PATTERNS:
             if pat.search(t_lower):
                 # Verify if this message ALSO has a real debit sentence
-                # E.g.: "Rs 500 debited from A/c XX1234 to Zomato. Avl Bal Rs 5000. Get Rs 50 cashback on next order."
                 has_clear_debit = bool(
                     re.search(
                         r'\b(?:debited|paid|transferred)\b.*?\b(?:a\/c|account|card)\b',
@@ -311,7 +481,7 @@ class SmsVerifier:
                 if not has_clear_debit:
                     return True, f"promo_pattern_{pat.pattern[:20]}"
 
-        # 4. Pure cashback messages without bank debit/credit
+        # 5. Pure cashback messages without bank debit/credit
         if "cashback" in t_lower:
             has_bank_debit = bool(re.search(r'\b(debited|a\/c|acct|avl bal)\b', t_lower))
             if not has_bank_debit:
@@ -328,8 +498,8 @@ class SmsVerifier:
         has_bal = bool(AVL_BAL_RE.search(t_lower))
         has_upi = bool(UPI_REF_RE.search(t_lower))
 
-        # Real banking SMS usually has (verb + account) OR (verb + balance) OR (verb + upi ref)
-        return (has_verb and (has_acct or has_bal or has_upi)) or (has_acct and has_bal)
+        # Real banking SMS MUST have an action verb AND (account OR balance OR upi ref)
+        return (has_verb and (has_acct or has_bal or has_upi)) or (has_acct and has_bal and has_verb)
 
     # --------------------------------------------------------------------------
     # Layer 2: LLM Verification for Ambiguous Messages
@@ -347,9 +517,13 @@ class SmsVerifier:
             "STRICT RULES:\n"
             "1. REAL TRANSACTION: Bank account/wallet was debited, credited, or transferred. User spent or received money.\n"
             "2. NOT A TRANSACTION (DISCARD):\n"
+            "   - Credit card offers, card availability alerts (e.g. 'Tata Neu Card with up to Rs 4,00,000 is available')\n"
+            "   - Credit limit notices or increases (e.g. 'your credit limit is Rs 2,00,000')\n"
+            "   - Pre-approved loan offers or credit card marketing\n"
+            "   - Card delivery, activation, or dispatch notices\n"
+            "   - Unpaid bill/statement reminders (e.g. 'statement generated', 'minimum amount due')\n"
             "   - Cashback offers, vouchers, or discount coupons\n"
             "   - Scratch card rewards, lottery, or referral bonuses ('refer and earn')\n"
-            "   - Pre-approved loan offers or credit card marketing\n"
             "   - Payment requests (e.g. 'X has requested Rs 500 from you' - not yet paid!)\n"
             "   - Bill reminders without actual debit confirmation\n"
             "   - Login OTPs or security codes\n\n"
@@ -421,7 +595,7 @@ class SmsVerifier:
                 rejection_reason="empty_message",
             )
 
-        # 1. Check for pure promotional ads, cashback scratch cards, loan spam, payment requests
+        # 1. Check for pure promotional ads, cashback scratch cards, card limit offers, loan spam, payment requests
         is_promo, promo_reason = self.is_promotional_or_ad(raw_text)
         if is_promo:
             logger.info("Rejected promotional/ad message [%s]: %s", promo_reason, raw_text[:60])
@@ -440,11 +614,26 @@ class SmsVerifier:
                 raw_snippet=raw_text[:60],
             )
 
-        # 3. Check for positive transaction signal (banking keywords, account number, or balance)
+        # 3. Mandatory Action Verb Gate (Permanent architectural fix):
+        # A real financial transaction MUST contain an explicit movement verb (debited/credited/paid/sent/transferred/spent/etc.).
+        # Marketing messages ("card with Rs 4L available", "loan of Rs 5L approved", "credit limit increased to Rs 2L")
+        # NEVER contain transaction movement action verbs.
+        if not POSITIVE_VERB_RE.search(raw_text):
+            logger.info("Rejected message lacking transaction action verb: %s", raw_text[:60])
+            return SmsClassification(
+                accepted=False,
+                rejection_reason="no_action_verb",
+                raw_snippet=raw_text[:60],
+            )
+
+        # Extract transaction date from body (with fallback to current date)
+        extracted_date = self.extract_date_from_body(raw_text)
+
+        # 4. Check for positive transaction signal (banking keywords, account number, or balance)
         has_signals = self.has_positive_transaction_signal(raw_text)
         is_bank_sender = self.is_trusted_sender(sender)
 
-        # 4. If signals are ambiguous (e.g. amount found, but no clear bank verb/account) -> escalate to LLM
+        # 5. If signals are ambiguous (e.g. amount and verb found, but no clear bank account/balance/ref) -> escalate to LLM
         if not has_signals and not is_bank_sender:
             if use_llm:
                 llm_res = self.verify_with_llm(raw_text, sender)
@@ -464,6 +653,7 @@ class SmsVerifier:
                         merchant=str(llm_res.get("merchant") or self.extract_merchant(raw_text, sender)),
                         account_last4=str(llm_res.get("account_last4") or self.extract_account_last4(raw_text) or "----"),
                         upi_ref=self.extract_upi_ref(raw_text),
+                        date=extracted_date,
                         confidence="medium",
                         used_llm=True,
                         raw_snippet=raw_text[:60],
@@ -476,7 +666,7 @@ class SmsVerifier:
                 raw_snippet=raw_text[:60],
             )
 
-        # 5. Extract remaining fields
+        # 6. Extract remaining fields
         merchant = self.extract_merchant(raw_text, sender)
         account_last4 = self.extract_account_last4(raw_text) or "----"
         upi_ref = self.extract_upi_ref(raw_text) or (sender[:40] if sender else "SMS")
@@ -490,6 +680,7 @@ class SmsVerifier:
             merchant=merchant,
             account_last4=account_last4,
             upi_ref=upi_ref,
+            date=extracted_date,
             confidence=confidence,
             raw_snippet=raw_text[:60],
         )

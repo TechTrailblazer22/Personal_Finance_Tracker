@@ -60,17 +60,16 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
       setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
 
-      // 3. Format & pre-filter for financial SMS (excluding promotional scratch cards, loan ads, and payment requests)
-      final financialPattern = RegExp(
-        r'(?:\u20b9|rs\.?|inr|paid|debited|spent|credited|received|transferred|upi|a\/c|bal|bank|statement)',
+      // 3. Format & pre-filter for financial SMS (excluding promotional scratch cards, card limit ads, loan spam, and payment requests)
+      final movementPattern = RegExp(
+        r'\b(?:debited|credited|transferred|paid|spent|withdrawn|recharged|deposited|deducted|auto[- ]?debit)\b',
         caseSensitive: false,
       );
 
       final promoPattern = RegExp(
-        r"(?:scratch\s*card|scratch\s*reward|refer\s*and\s*earn|win\s*up\s*to|you\s*have\s*won|you've\s*won|congrats|pre[- ]?approved\s*loan|instant\s*loan|requested\s*money|has\s*requested|reminder\s*:\s*your\s*bill)",
+        r"(?:scratch\s*card|scratch\s*reward|refer\s*and\s*earn|win\s*up\s*to|you\s*have\s*won|you've\s*won|congrats|pre[- ]?approved|instant\s*loan|personal\s*loan|requested\s*money|has\s*requested|reminder\s*:\s*your\s*bill|card\s*with\s*(?:up\s*to|upto|limit)|credit\s*limit|card\s*limit|is\s*available|are\s*available|eligible\s*for|activate\s*your\s*card|avail\s*up\s*to)",
         caseSensitive: false,
       );
-
 
       final List<Map<String, dynamic>> financialMessages = [];
       for (final item in rawMessages) {
@@ -80,12 +79,12 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           final date = item['date'] is int ? item['date'] as int : DateTime.now().millisecondsSinceEpoch;
 
           final trimmed = body.trim();
-          if (trimmed.isNotEmpty && financialPattern.hasMatch(trimmed)) {
+          if (trimmed.isNotEmpty) {
+            final hasMovement = movementPattern.hasMatch(trimmed);
             final isPromo = promoPattern.hasMatch(trimmed);
-            final hasClearDebit = RegExp(r'\b(?:debited|credited|transferred)\b', caseSensitive: false).hasMatch(trimmed);
 
-            // Keep only genuine financial messages, dropping pure promos
-            if (!isPromo || hasClearDebit) {
+            // Mandatory requirement: Must have a clear movement verb and must NOT be a pure promo/card offer
+            if (hasMovement && !isPromo) {
               financialMessages.add({
                 'sender': sender,
                 'body': body,

@@ -1461,18 +1461,9 @@ def api_sms_bulk_import(
             upi_ref = classification.upi_ref or (sender[:60] if sender else "SMS")
             confidence = classification.confidence
 
-            # Parse received date safely (ms vs seconds vs invalid)
-            try:
-                raw_ts = float(msg.received_at or 0)
-                if raw_ts > 1e11:  # epoch in milliseconds
-                    raw_ts = raw_ts / 1000.0
-                if raw_ts <= 0 or raw_ts > 4e9:
-                    dt = datetime.now(timezone.utc)
-                else:
-                    dt = datetime.fromtimestamp(raw_ts, tz=timezone.utc)
-                date_str = dt.strftime("%Y-%m-%d")
-            except Exception:
-                date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            # Parse transaction date: prioritize actual date embedded in SMS body text
+            # falling back to device received_at timestamp or current time
+            date_str = classification.date or sms_verifier.extract_date_from_body(body, fallback_ts=msg.received_at)
 
             # Categorize
             try:
