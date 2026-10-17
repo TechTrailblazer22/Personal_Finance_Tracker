@@ -1,10 +1,9 @@
-/// Credit / debit / net totals for the SMS found in an import window (e.g. September 2026).
+/// Credit / debit / net totals for a period: a month in the transactions list, or the SMS window just imported.
 ///
-/// The server computes these per upload batch from every distinct payment it recognised
-/// (already-stored ones included, so re-importing a window shows the same figures); the app
-/// adds the batches together. Definitions match the website: debit = spend (debit + bill),
-/// credit = income, net = credit - debit, and investments (IPO / SIP) are shown separately.
-class SmsImportSummary {
+/// Matches the server's `period_summary` / bulk-import `summary` JSON. Definitions are the same on the
+/// website: debit = spend (debit + bill), credit = income, net = credit - debit, and investments
+/// (IPO / SIP) are tracked separately so they do not distort net. Import batches are added together.
+class PeriodSummary {
   final double credit;
   final double debit;
   final double invested;
@@ -12,7 +11,7 @@ class SmsImportSummary {
   final int debitCount;
   final int investedCount;
 
-  const SmsImportSummary({
+  const PeriodSummary({
     this.credit = 0,
     this.debit = 0,
     this.invested = 0,
@@ -21,13 +20,13 @@ class SmsImportSummary {
     this.investedCount = 0,
   });
 
-  static const SmsImportSummary empty = SmsImportSummary();
+  static const PeriodSummary empty = PeriodSummary();
 
-  factory SmsImportSummary.fromJson(Object? json) {
+  factory PeriodSummary.fromJson(Object? json) {
     if (json is! Map) return empty;
     double d(String k) => (json[k] as num?)?.toDouble() ?? 0;
     int i(String k) => (json[k] as num?)?.toInt() ?? 0;
-    return SmsImportSummary(
+    return PeriodSummary(
       credit: d('total_credit'),
       debit: d('total_debit'),
       invested: d('total_invested'),
@@ -41,7 +40,7 @@ class SmsImportSummary {
 
   int get count => creditCount + debitCount + investedCount;
 
-  SmsImportSummary operator +(SmsImportSummary other) => SmsImportSummary(
+  PeriodSummary operator +(PeriodSummary other) => PeriodSummary(
         credit: credit + other.credit,
         debit: debit + other.debit,
         invested: invested + other.invested,

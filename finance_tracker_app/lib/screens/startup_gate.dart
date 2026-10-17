@@ -1,19 +1,23 @@
 import 'package:flutter/material.dart';
 
 import '../models/permission_state.dart';
+import '../services/app_services.dart';
+import '../services/auth_session.dart';
 import '../services/permission_service.dart';
-import '../services/storage_service.dart';
-import 'home_screen.dart';
+import 'auth_screen.dart';
+import 'main_shell.dart';
 import 'onboarding_screen.dart';
 
-/// Decides what a launch shows: the first-run onboarding until the required permissions and the
-/// account email are in place (or the user skipped it), otherwise the normal home screen.
+/// Decides what a launch shows:
+///
+/// * not signed in            -> [AuthScreen]
+/// * signed in, not set up    -> [OnboardingScreen] (until required permissions are granted, or skipped)
+/// * signed in and set up     -> [MainShell]
 class StartupGate extends StatefulWidget {
-  const StartupGate({super.key, this.gateway, this.storage, this.home});
+  const StartupGate({super.key, this.gateway, this.home});
 
   /// Injected by tests.
   final PermissionGateway? gateway;
-  final StorageService? storage;
   final Widget? home;
 
   @override
@@ -21,21 +25,26 @@ class StartupGate extends StatefulWidget {
 }
 
 class _StartupGateState extends State<StartupGate> {
-  late final PermissionGateway _gateway = widget.gateway ?? AndroidPermissionGateway();
-  late final StorageService _storage = widget.storage ?? StorageService();
-  late final Future<bool> _needsOnboarding = _decide();
+  bool _restoreStarted = false;
+  Future<bool>? _needsOnboarding;
   bool _finished = false;
 
-  Future<bool> _decide() async {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_restoreStarted) {
+      _restoreStarted = true;
+      ServicesScope.of(context).session.restore();
+    }
+  }
+
+  Future<bool> _decide(AppServices services) async {
     try {
-      if (await _storage.isOnboardingSkipped()) return false;
-      final email = await _storage.getUserEmail();
-      final sms = await _gateway.status(AppPermission.sms);
-      final access = await _gateway.status(AppPermission.notificationAccess);
-      final complete = sms == PermStatus.granted &&
-          access == PermStatus.granted &&
-          OnboardingScreen.isValidEmail(email);
-      return !complete;
+      if (await services.storage.isOnboardingSkipped()) return false;
+      final gateway = widget.gateway ?? services.permissions;
+      final sms = await gateway.status(AppPermission.sms);
+      final access = await gateway.status(AppPermission.notificationAccess);
+      return !(sms == PermStatus.granted && access == PermStatus.granted);
     } catch (_) {
       // If the state cannot be read, onboarding is the safe screen: it re-checks and asks again
       return true;
@@ -44,19 +53,35 @@ class _StartupGateState extends State<StartupGate> {
 
   @override
   Widget build(BuildContext context) {
-    if (_finished) return widget.home ?? const HomeScreen();
+    final services = ServicesScope.of(context);
 
-    return FutureBuilder<bool>(
-      future: _needsOnboarding,
-      builder: (context, snapshot) {
-        if (!snapshot.hasData) {
-          return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    return ListenableBuilder(
+      listenable: services.session,
+      builder: (context, _) {
+        switch (services.session.status) {
+          case SessionStatus.loading:
+            return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          case SessionStatus.signedOut:
+            // A new sign-in starts the setup check afresh
+            _needsOnboarding = null;
+            _finished = false;
+            return const AuthScreen();
+          case SessionStatus.signedIn:
+            if (_finished) return widget.home ?? const MainShell();
+            return FutureBuilder<bool>(
+              future: _needsOnboarding ??= _decide(services),
+              builder: (context, snapshot) {
+                if (!snapshot.hasData) {
+                  return const Scaffold(body: Center(child: CircularProgressIndicator()));
+                }
+                if (!snapshot.data!) return widget.home ?? const MainShell();
+                return OnboardingScreen(
+                  storage: services.storage,
+                  onFinished: () => setState(() => _finished = true),
+                );
+              },
+            );
         }
-        if (!snapshot.data!) return widget.home ?? const HomeScreen();
-        return OnboardingScreen(
-          storage: _storage,
-          onFinished: () => setState(() => _finished = true),
-        );
       },
     );
   }

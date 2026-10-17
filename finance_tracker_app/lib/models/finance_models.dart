@@ -1,0 +1,277 @@
+import 'period_summary.dart';
+
+/// The signed-in account, as returned by the login / register endpoints.
+class SessionUser {
+  final String sub;
+  final String email;
+  final String name;
+
+  const SessionUser({required this.sub, required this.email, required this.name});
+
+  factory SessionUser.fromJson(Map<String, dynamic> json) {
+    final email = (json['email'] ?? '').toString();
+    final name = (json['name'] ?? '').toString();
+    return SessionUser(
+      sub: (json['sub'] ?? '').toString(),
+      email: email,
+      name: name.isNotEmpty ? name : (email.contains('@') ? email.split('@').first : 'You'),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'sub': sub, 'email': email, 'name': name};
+}
+
+class AuthResult {
+  final String token;
+  final SessionUser user;
+  const AuthResult(this.token, this.user);
+}
+
+/// One row of the transaction ledger.
+class TxnItem {
+  final int id;
+  final String date; // as stored
+  final String displayDate; // YYYY-MM-DD in Indian time
+  final String? time; // HH:MM, null for date-only sources
+  final double amount;
+  final String type; // debit | credit | bill | investment
+  final String merchant;
+  final String category;
+  final String accountLast4;
+  final String sourceBadge;
+  final String upiRef;
+
+  const TxnItem({
+    required this.id,
+    required this.date,
+    required this.displayDate,
+    required this.time,
+    required this.amount,
+    required this.type,
+    required this.merchant,
+    required this.category,
+    required this.accountLast4,
+    required this.sourceBadge,
+    required this.upiRef,
+  });
+
+  bool get isCredit => type == 'credit';
+
+  factory TxnItem.fromJson(Map<String, dynamic> j) => TxnItem(
+        id: (j['id'] as num).toInt(),
+        date: (j['date'] ?? '').toString(),
+        displayDate: (j['display_date'] ?? j['date'] ?? '').toString(),
+        time: j['time']?.toString(),
+        amount: (j['amount'] as num?)?.toDouble() ?? 0,
+        type: (j['type'] ?? 'debit').toString(),
+        merchant: (j['merchant'] ?? '').toString(),
+        category: (j['category'] ?? 'Other').toString(),
+        accountLast4: (j['account_last4'] ?? '----').toString(),
+        sourceBadge: (j['source_badge'] ?? '').toString(),
+        upiRef: (j['upi_ref'] ?? '----').toString(),
+      );
+
+  TxnItem withCategory(String category) => TxnItem(
+        id: id,
+        date: date,
+        displayDate: displayDate,
+        time: time,
+        amount: amount,
+        type: type,
+        merchant: merchant,
+        category: category,
+        accountLast4: accountLast4,
+        sourceBadge: sourceBadge,
+        upiRef: upiRef,
+      );
+}
+
+/// Filters for the ledger; empty / 'All' values are omitted from the request.
+class TxnQuery {
+  final String q;
+  final String category;
+  final String type;
+  final String source;
+  final String month; // YYYY-MM or 'All'
+  final int limit;
+  final int offset;
+
+  const TxnQuery({
+    this.q = '',
+    this.category = 'All',
+    this.type = 'All',
+    this.source = 'All',
+    this.month = 'All',
+    this.limit = 50,
+    this.offset = 0,
+  });
+
+  TxnQuery copyWith({String? q, String? category, String? type, String? source, String? month, int? limit, int? offset}) =>
+      TxnQuery(
+        q: q ?? this.q,
+        category: category ?? this.category,
+        type: type ?? this.type,
+        source: source ?? this.source,
+        month: month ?? this.month,
+        limit: limit ?? this.limit,
+        offset: offset ?? this.offset,
+      );
+
+  bool get hasFilters => q.isNotEmpty || category != 'All' || type != 'All' || source != 'All';
+
+  Map<String, String> toParams() => {
+        if (q.trim().isNotEmpty) 'q': q.trim(),
+        if (category != 'All') 'category': category,
+        if (type != 'All') 'type': type,
+        if (source != 'All') 'source': source,
+        if (month != 'All') 'month': month,
+        'limit': '$limit',
+        'offset': '$offset',
+      };
+}
+
+class TransactionPage {
+  final List<TxnItem> items;
+  final int total;
+  final List<String> categories;
+  final PeriodSummary summary;
+
+  const TransactionPage({
+    required this.items,
+    required this.total,
+    required this.categories,
+    required this.summary,
+  });
+
+  factory TransactionPage.fromJson(Map<String, dynamic> j) => TransactionPage(
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => TxnItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        total: (j['total'] as num?)?.toInt() ?? 0,
+        categories: ((j['categories'] as List?) ?? const []).map((e) => e.toString()).toList(),
+        summary: PeriodSummary.fromJson(j['period_summary']),
+      );
+}
+
+/// A transaction entered by hand (cash, ATM, anything the phone cannot see).
+class ManualTxn {
+  final String date; // YYYY-MM-DD
+  final double amount;
+  final String merchant;
+  final String type; // debit | credit
+  final String category;
+  final String? note;
+
+  const ManualTxn({
+    required this.date,
+    required this.amount,
+    required this.merchant,
+    required this.type,
+    this.category = 'Other',
+    this.note,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'date': date,
+        'amount': amount,
+        'merchant': merchant,
+        'type': type,
+        'category': category,
+        if (note != null && note!.isNotEmpty) 'note': note,
+      };
+}
+
+class BillItem {
+  final int id;
+  final String billerName;
+  final double amountDue;
+  final double? minimumDue;
+  final String dueDate;
+  final String status; // pending | paid | overdue
+
+  const BillItem({
+    required this.id,
+    required this.billerName,
+    required this.amountDue,
+    required this.minimumDue,
+    required this.dueDate,
+    required this.status,
+  });
+
+  bool get isPaid => status == 'paid';
+
+  factory BillItem.fromJson(Map<String, dynamic> j) => BillItem(
+        id: (j['id'] as num).toInt(),
+        billerName: (j['biller_name'] ?? '').toString(),
+        amountDue: (j['amount_due'] as num?)?.toDouble() ?? 0,
+        minimumDue: (j['minimum_due'] as num?)?.toDouble(),
+        dueDate: (j['due_date'] ?? '').toString(),
+        status: (j['status'] ?? 'pending').toString(),
+      );
+}
+
+class BillsPage {
+  final List<BillItem> items;
+  final int pendingCount;
+  final double pendingAmount;
+
+  const BillsPage({required this.items, required this.pendingCount, required this.pendingAmount});
+
+  factory BillsPage.fromJson(Map<String, dynamic> j) => BillsPage(
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => BillItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        pendingCount: (j['pending_count'] as num?)?.toInt() ?? 0,
+        pendingAmount: (j['pending_amount'] as num?)?.toDouble() ?? 0,
+      );
+}
+
+class SubscriptionItem {
+  final int id;
+  final String merchant;
+  final double amount;
+  final String frequency;
+  final String nextExpectedDate;
+  final bool priceHike;
+  final double? previousAmount;
+  final bool isActive;
+
+  const SubscriptionItem({
+    required this.id,
+    required this.merchant,
+    required this.amount,
+    required this.frequency,
+    required this.nextExpectedDate,
+    required this.priceHike,
+    required this.previousAmount,
+    required this.isActive,
+  });
+
+  factory SubscriptionItem.fromJson(Map<String, dynamic> j) => SubscriptionItem(
+        id: (j['id'] as num).toInt(),
+        merchant: (j['merchant'] ?? '').toString(),
+        amount: (j['amount'] as num?)?.toDouble() ?? 0,
+        frequency: (j['frequency'] ?? 'monthly').toString(),
+        nextExpectedDate: (j['next_expected_date'] ?? '').toString(),
+        priceHike: j['price_hike_detected'] == true,
+        previousAmount: (j['previous_amount'] as num?)?.toDouble(),
+        isActive: j['is_active'] != false,
+      );
+}
+
+class SubscriptionsPage {
+  final List<SubscriptionItem> items;
+  final double totalMonthly;
+
+  const SubscriptionsPage({required this.items, required this.totalMonthly});
+
+  factory SubscriptionsPage.fromJson(Map<String, dynamic> j) => SubscriptionsPage(
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => SubscriptionItem.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        totalMonthly: (j['total_monthly'] as num?)?.toDouble() ?? 0,
+      );
+}

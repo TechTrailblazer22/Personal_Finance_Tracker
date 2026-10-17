@@ -105,8 +105,8 @@ class NotificationHandler {
         postedAt: postedAt,
         status: 'sent',
       );
-    } else if (response.isNetworkError) {
-      // Network unreachable or timeout -> Enqueue in local SQLite for background retry
+    } else if (response.isNetworkError || response.isAuthError) {
+      // Network unreachable, timeout, or an expired session -> Enqueue in local SQLite for background retry
       final queueItem = CapturedNotification(
         packageName: pkg,
         appName: appName,
@@ -159,8 +159,8 @@ class NotificationHandler {
             postedAt: item.postedAt,
             status: 'sent',
           );
-        } else if (response.isNetworkError) {
-          // Still offline -> increment retry count and back off
+        } else if (response.isNetworkError || response.isAuthError) {
+          // Still offline or signed out -> increment retry count and back off
           if (item.id != null) await _databaseHelper.incrementRetry(item.id!, item.retryCount);
           break; // Stop loop and retry in next background cycle
         } else {

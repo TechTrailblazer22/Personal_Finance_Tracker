@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 from src.categorizer import Categorizer, VALID_CATEGORIES
 from src.auth import (
     create_access_token,
+    decode_verified_token,
     get_current_user,
     get_optional_user,
     hash_password,
@@ -187,6 +188,24 @@ class NotificationPayload(BaseModel):
 # Authentication Dependency
 # ------------------------------------------------------------------------------
 
+def verify_ingest_auth(authorization: Optional[str] = Header(None)) -> Optional[str]:
+    """Authenticate a phone upload. Returns the signed-in user's id, or None for the legacy shared token.
+
+    Two credentials are accepted:
+      * a user session token (what the app sends once signed in): the account comes from the token itself,
+        so a client can never write into someone else's account by naming their email;
+      * the shared API_TOKEN (older installs): the account then comes from the payload's free-text user_id.
+    """
+    try:
+        verify_api_token(authorization)
+        return None
+    except HTTPException as shared_token_error:
+        parts = (authorization or "").split(" ", 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].count(".") == 2:
+            return decode_verified_token(parts[1])["sub"]
+        raise shared_token_error
+
+
 def verify_api_token(authorization: Optional[str] = Header(None)) -> bool:
     """Validate Bearer token in constant time using secrets.compare_digest.
 
@@ -251,7 +270,7 @@ def health_check(session: Session = Depends(get_db_session)) -> dict[str, Any]:
 @app.post("/api/notifications", tags=["Notifications"])
 def receive_notification(
     payload: NotificationPayload,
-    authenticated: bool = Depends(verify_api_token),
+    token_user_id: Optional[str] = Depends(verify_ingest_auth),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Ingest and process payment notifications from Android listener service.
@@ -268,7 +287,7 @@ def receive_notification(
     device_id = (payload.device_id or "").strip()
 
     # Resolve the phone's free-text user id (an email) to the registered account id
-    ingest_user_id = resolve_ingest_user_id(session, payload.user_id)
+    ingest_user_id = token_user_id or resolve_ingest_user_id(session, payload.user_id)
 
     # 1. Compute SHA-256 idempotency hash: (package_name + notification_key + text)
     # Non-legacy users are salted so identical alerts from two accounts never collide.
@@ -449,7 +468,7 @@ def receive_notification(
 
 @app.post("/alerts/test")
 async def trigger_test_alert(
-    authenticated: bool = Depends(verify_api_token),
+    token_user_id: Optional[str] = Depends(verify_ingest_auth),
 ) -> dict[str, Any]:
     """Trigger a test push notification to verify phone connectivity."""
     results = notifier.send_test_alert()
@@ -935,6 +954,38 @@ def api_auth_login(
         "user": token_payload,
         "is_new_user": False,
     }
+
+
+class SetPasswordRequest(BaseModel):
+    new_password: str = Field(..., description="New password (at least 6 characters)")
+    current_password: Optional[str] = Field(default=None, description="Required if a password is already set")
+
+
+@app.put("/api/auth/password", tags=["Authentication"])
+def api_set_password(
+    req: SetPasswordRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Set or change the password used to sign in to the mobile app.
+
+    Google/Microsoft accounts have no password, so this is how they get one. Being signed in (proving
+    ownership of the account) is required, and an existing password must be confirmed to change it.
+    """
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+
+    user = get_user_by_auth0_id(session, current_user.get("sub", ""))
+    if user is None or not user.email:
+        raise HTTPException(status_code=404, detail="Account not found. Sign in again and retry.")
+
+    if user.password_hash and not verify_password(user.password_hash, req.current_password or ""):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+
+    user.password_hash = hash_password(req.new_password)
+    session.commit()
+    logger.info("Password set for user id=%s", user.id)
+    return {"status": "success", "email": user.email, "message": "App password saved. Sign in to the app with this email and password."}
 
 
 @app.get("/api/auth/config", tags=["Authentication"])
@@ -1566,7 +1617,7 @@ MAX_LLM_JUDGE_CALLS_PER_IMPORT = 10
 @app.post("/api/sms/bulk", tags=["Mobile Import"])
 def api_sms_bulk_import(
     payload: SmsBulkPayload,
-    authenticated: bool = Depends(verify_api_token),
+    token_user_id: Optional[str] = Depends(verify_ingest_auth),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Bulk import of historical bank SMS messages from Android device.
@@ -1574,7 +1625,7 @@ def api_sms_bulk_import(
     Parses SMS body for financial amounts and merchants, categorizes, deduplicates,
     and persists parsed transactions. Raw SMS text is NEVER stored.
     """
-    user_id = resolve_ingest_user_id(session, payload.user_id)
+    user_id = token_user_id or resolve_ingest_user_id(session, payload.user_id)
     total = len(payload.messages)
     imported = 0
     duplicates = 0

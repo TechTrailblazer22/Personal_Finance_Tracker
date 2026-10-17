@@ -1,208 +1,157 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
 import '../models/captured_notification.dart';
 import '../services/database_helper.dart';
+import '../ui/widgets.dart';
 
+/// What the phone captured and what happened to it. Message text and amounts are never kept here.
 class ActivityLogScreen extends StatefulWidget {
-  const ActivityLogScreen({super.key});
+  const ActivityLogScreen({super.key, this.db});
+
+  /// Injected by tests; defaults to the on-device database.
+  final DatabaseHelper? db;
 
   @override
   State<ActivityLogScreen> createState() => _ActivityLogScreenState();
 }
 
 class _ActivityLogScreenState extends State<ActivityLogScreen> {
-  final _databaseHelper = DatabaseHelper();
+  late final DatabaseHelper _db = widget.db ?? DatabaseHelper();
   List<CapturedNotification> _logs = [];
-  bool _isLoading = true;
+  bool _loading = true;
+  bool _showIgnored = false;
+  String? _error;
 
   @override
   void initState() {
     super.initState();
-    _loadLogs();
+    _load();
   }
 
-  Future<void> _loadLogs() async {
-    setState(() => _isLoading = true);
-    final list = await _databaseHelper.getRecentActivityLogs(limit: 50);
-    setState(() {
-      _logs = list;
-      _isLoading = false;
-    });
+  Future<void> _load() async {
+    try {
+      final list = await _db.getRecentActivityLogs(limit: 100);
+      if (!mounted) return;
+      setState(() {
+        _logs = list;
+        _loading = false;
+        _error = null;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Could not read the activity on this phone.';
+      });
+    }
   }
 
-  Future<void> _clearLogs() async {
-    final confirm = await showDialog<bool>(
+  Future<void> _clear() async {
+    final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Clear Activity Log?'),
-        content: const Text('This will delete the 50 recent status entries. Pending offline queue items will not be affected.'),
+        title: const Text('Clear this list?'),
+        content: const Text('Only this history is cleared. Payments waiting to be sent are not affected.'),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('CANCEL'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: Colors.red, foregroundColor: Colors.white),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('CLEAR'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(key: const Key('confirm_clear_log'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Clear')),
         ],
       ),
     );
-
-    if (confirm == true) {
-      await _databaseHelper.clearActivityLogs();
-      await _loadLogs();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Activity log cleared')),
-      );
-    }
+    if (ok != true) return;
+    await _db.clearActivityLogs();
+    await _load();
   }
 
-  Color _getStatusColor(String status) {
-    switch (status.toLowerCase()) {
-      case 'sent':
-        return Colors.green;
-      case 'queued':
-        return Colors.orange;
-      case 'failed':
-        return Colors.red;
-      case 'ignored':
-      default:
-        return Colors.grey;
-    }
-  }
+  (Tone, IconData, String) _describe(String status) => switch (status.toLowerCase()) {
+        'sent' => (Tone.good, Icons.check_circle_outline, 'SENT'),
+        'queued' => (Tone.warn, Icons.hourglass_top_outlined, 'WAITING'),
+        'failed' => (Tone.bad, Icons.error_outline, 'FAILED'),
+        _ => (Tone.neutral, Icons.visibility_off_outlined, 'IGNORED'),
+      };
 
-  IconData _getStatusIcon(String status) {
-    switch (status.toLowerCase()) {
-      case 'sent':
-        return Icons.check_circle_outline;
-      case 'queued':
-        return Icons.hourglass_top_outlined;
-      case 'failed':
-        return Icons.error_outline;
-      case 'ignored':
-      default:
-        return Icons.visibility_off_outlined;
-    }
-  }
-
-  String _formatTime(int epochMs) {
+  String _when(int epochMs) {
     if (epochMs <= 0) return 'Just now';
     final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
-    final now = DateTime.now();
-    final diff = now.difference(dt);
-
+    final diff = DateTime.now().difference(dt);
     if (diff.inMinutes < 1) return 'Just now';
-    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 1) return '${diff.inMinutes} min ago';
     if (diff.inDays < 1) return DateFormat('h:mm a').format(dt);
-    return DateFormat('MMM d, h:mm a').format(dt);
+    return DateFormat('d MMM, h:mm a').format(dt);
   }
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final visible = _showIgnored ? _logs : _logs.where((l) => l.status.toLowerCase() != 'ignored').toList();
+    final hiddenCount = _logs.length - visible.length;
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Captured Activity Log'),
+        title: const Text('Activity'),
         actions: [
           IconButton(
+            key: const Key('clear_log'),
             icon: const Icon(Icons.delete_outline),
-            tooltip: 'Clear Log',
-            onPressed: _logs.isEmpty ? null : _clearLogs,
+            tooltip: 'Clear list',
+            onPressed: _logs.isEmpty ? null : _clear,
           ),
         ],
       ),
-      body: RefreshIndicator(
-        onRefresh: _loadLogs,
-        child: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : _logs.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.inbox_outlined, size: 64, color: Colors.grey[400]),
-                        const SizedBox(height: 12),
-                        Text(
-                          'No notifications captured yet.',
-                          style: TextStyle(color: Colors.grey[600], fontSize: 16),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Transactions from allowlisted apps will appear here.',
-                          style: TextStyle(color: Colors.grey[500], fontSize: 13),
-                        ),
-                      ],
-                    ),
-                  )
-                : Column(
-                    children: [
-                      // Privacy notice
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                        color: Colors.grey[100],
-                        child: Row(
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? ErrorState(message: _error!, onRetry: _load)
+              : RefreshIndicator(
+                  onRefresh: _load,
+                  child: visible.isEmpty
+                      ? ListView(children: [
+                          SizedBox(
+                            height: 420,
+                            child: EmptyState(
+                              icon: Icons.inbox_outlined,
+                              title: 'No payments captured yet',
+                              message: hiddenCount > 0
+                                  ? '$hiddenCount other notification${hiddenCount == 1 ? ' was' : 's were'} checked and ignored.'
+                                  : 'Payment alerts from your watched apps will show up here as they arrive.',
+                              actionLabel: hiddenCount > 0 ? 'Show ignored' : null,
+                              onAction: hiddenCount > 0 ? () => setState(() => _showIgnored = true) : null,
+                            ),
+                          ),
+                        ])
+                      : ListView(
+                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
                           children: [
-                            Icon(Icons.lock_outline, size: 16, color: Colors.grey[700]),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Privacy rule: Message bodies and payment amounts are never stored or displayed here.',
-                                style: TextStyle(fontSize: 11, color: Colors.grey[800]),
+                            const InfoBanner(
+                              icon: Icons.lock_outline,
+                              message: 'Only the app name, time and status are kept here, never message text or amounts.',
+                            ),
+                            const SizedBox(height: 8),
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: FilterChip(
+                                key: const Key('show_ignored'),
+                                label: Text('Show ignored${hiddenCount > 0 ? ' ($hiddenCount)' : ''}'),
+                                selected: _showIgnored,
+                                onSelected: (v) => setState(() => _showIgnored = v),
                               ),
                             ),
+                            for (final log in visible)
+                              Builder(builder: (context) {
+                                final (tone, icon, label) = _describe(log.status);
+                                final color = toneColor(context, tone);
+                                return ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  leading: CircleAvatar(backgroundColor: color.withValues(alpha: 0.14), child: Icon(icon, color: color, size: 20)),
+                                  title: Text(log.appName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                  subtitle: Text(_when(log.postedAt), style: theme.textTheme.bodySmall),
+                                  trailing: StatusPill(label, tone: tone),
+                                );
+                              }),
                           ],
                         ),
-                      ),
-                      Expanded(
-                        child: ListView.separated(
-                          itemCount: _logs.length,
-                          separatorBuilder: (_, __) => const Divider(height: 1),
-                          itemBuilder: (context, idx) {
-                            final log = _logs[idx];
-                            final color = _getStatusColor(log.status);
-
-                            return ListTile(
-                              leading: CircleAvatar(
-                                backgroundColor: color.withValues(alpha: 0.15),
-                                child: Icon(
-                                  _getStatusIcon(log.status),
-                                  color: color,
-                                  size: 20,
-                                ),
-                              ),
-                              title: Text(
-                                log.appName,
-                                style: const TextStyle(fontWeight: FontWeight.bold),
-                              ),
-                              subtitle: Text(
-                                _formatTime(log.postedAt),
-                                style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                              ),
-                              trailing: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: color.withValues(alpha: 0.5)),
-                                ),
-                                child: Text(
-                                  log.status.toUpperCase(),
-                                  style: TextStyle(
-                                    color: color,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
-      ),
+                ),
     );
   }
 }

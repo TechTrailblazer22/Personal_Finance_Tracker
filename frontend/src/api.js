@@ -276,6 +276,16 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Set or change the password used to sign in to the mobile app
+  async setAppPassword({ newPassword, currentPassword }) {
+    const res = await authFetch(`${BASE_URL}/auth/password`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ new_password: newPassword, current_password: currentPassword }),
+    });
+    return handleResponse(res);
+  },
+
   // Manual transaction entry
   async addManualTransaction(data) {
     const res = await authFetch(`${BASE_URL}/transactions/manual`, {

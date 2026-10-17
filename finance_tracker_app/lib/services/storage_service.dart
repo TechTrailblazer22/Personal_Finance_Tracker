@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../models/finance_models.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_entry.dart';
@@ -11,10 +12,14 @@ class StorageService {
   static const _allowedAppsKey = 'finance_tracker_allowed_apps';
   static const _userEmailKey = 'finance_tracker_user_email';
   static const _onboardingSkippedKey = 'finance_tracker_onboarding_skipped';
+  static const _sessionTokenKey = 'finance_tracker_session_token';
+  static const _sessionUserKey = 'finance_tracker_session_user';
 
   // Values baked into a build with --dart-define, so a client build needs no manual setup
   static const _builtInServerUrl = String.fromEnvironment('SERVER_URL');
   static const _builtInApiToken = String.fromEnvironment('API_TOKEN');
+  static const _builtInDashboardUrl = String.fromEnvironment('DASHBOARD_URL');
+  static const _dashboardUrlKey = 'finance_tracker_dashboard_url';
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     aOptions: AndroidOptions(
@@ -32,6 +37,53 @@ class StorageService {
   Future<void> setUserEmail(String email) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_userEmailKey, email.trim());
+  }
+
+  /// Session token issued by the server at sign-in (Android Keystore backed)
+  Future<String?> getSessionToken() async {
+    final token = await _secureStorage.read(key: _sessionTokenKey);
+    return (token != null && token.isNotEmpty) ? token : null;
+  }
+
+  Future<SessionUser?> getSessionUser() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_sessionUserKey);
+    if (raw == null) return null;
+    try {
+      return SessionUser.fromJson(Map<String, dynamic>.from(jsonDecode(raw) as Map));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveSession(String token, SessionUser user) async {
+    await _secureStorage.write(key: _sessionTokenKey, value: token);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_sessionUserKey, jsonEncode(user.toJson()));
+    // Keeps the older shared-token upload path pointed at this account too
+    await prefs.setString(_userEmailKey, user.email);
+  }
+
+  /// Sign out. The offline queue is deliberately untouched so nothing captured is lost.
+  Future<void> clearSession() async {
+    await _secureStorage.delete(key: _sessionTokenKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_sessionUserKey);
+  }
+
+  /// Credential for uploading payments: the user's session token, else the older shared API token.
+  Future<String?> getIngestToken() async => await getSessionToken() ?? await getApiToken();
+
+  /// Website address for the optional "Open dashboard" shortcut; empty hides the shortcut.
+  Future<String> getDashboardUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_dashboardUrlKey) ??
+        (_builtInDashboardUrl.isNotEmpty ? _builtInDashboardUrl : 'https://aditya-finance-frontend.onrender.com');
+  }
+
+  Future<void> setDashboardUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_dashboardUrlKey, url.trim());
   }
 
   /// Whether the user chose "Skip for now" on the first-run permission screen

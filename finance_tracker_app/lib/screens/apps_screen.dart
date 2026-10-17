@@ -1,215 +1,165 @@
 import 'package:flutter/material.dart';
-import '../models/app_entry.dart';
-import '../services/storage_service.dart';
 
+import '../models/app_entry.dart';
+import '../services/app_services.dart';
+import '../services/storage_service.dart';
+import '../ui/widgets.dart';
+
+/// Which apps' payment notifications are watched. Everything else on the phone is ignored.
 class AppsScreen extends StatefulWidget {
-  const AppsScreen({super.key});
+  const AppsScreen({super.key, this.storage});
+
+  /// Injected by tests; defaults to the app's storage.
+  final StorageService? storage;
 
   @override
   State<AppsScreen> createState() => _AppsScreenState();
 }
 
 class _AppsScreenState extends State<AppsScreen> {
-  final _storageService = StorageService();
+  StorageService? _storage;
   List<AppEntry> _apps = [];
-  String _searchQuery = '';
-  bool _isLoading = true;
+  String _query = '';
+  bool _loading = true;
 
   @override
-  void initState() {
-    super.initState();
-    _loadApps();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_storage == null) {
+      _storage = widget.storage ?? ServicesScope.maybeOf(context)?.storage ?? StorageService();
+      _load();
+    }
   }
 
-  Future<void> _loadApps() async {
-    setState(() => _isLoading = true);
-    final list = await _storageService.loadAppList();
+  Future<void> _load() async {
+    final list = await _storage!.loadAppList();
+    if (!mounted) return;
     setState(() {
       _apps = list;
-      _isLoading = false;
+      _loading = false;
     });
   }
 
-  Future<void> _toggleApp(int index, bool value) async {
-    setState(() {
-      _apps[index].isEnabled = value;
-    });
-    await _storageService.saveAppList(_apps);
+  Future<void> _toggle(AppEntry app, bool value) async {
+    setState(() => app.isEnabled = value);
+    await _storage!.saveAppList(_apps);
   }
 
-  Future<void> _addCustomApp() async {
-    final pkgController = TextEditingController();
-    final nameController = TextEditingController();
-
-    await showDialog(
+  Future<void> _addCustom() async {
+    final name = TextEditingController();
+    final package = TextEditingController();
+    final added = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Add Payment App'),
+        title: const Text('Add a payment app'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextField(
-              controller: nameController,
-              decoration: const InputDecoration(
-                labelText: 'App Name (e.g. Jupiter, Fi)',
-                border: OutlineInputBorder(),
-              ),
-            ),
+            TextField(key: const Key('custom_name'), controller: name, decoration: const InputDecoration(labelText: 'App name (e.g. Jupiter)')),
             const SizedBox(height: 12),
             TextField(
-              controller: pkgController,
-              decoration: const InputDecoration(
-                labelText: 'Package Name',
-                hintText: 'com.example.bankingapp',
-                border: OutlineInputBorder(),
-              ),
+              key: const Key('custom_package'),
+              controller: package,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'Package name', hintText: 'com.example.bankingapp', helperText: 'Found on the app\'s Play Store page address'),
             ),
           ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('CANCEL'),
-          ),
-          ElevatedButton(
-            onPressed: () async {
-              final pkg = pkgController.text.trim();
-              final name = nameController.text.trim();
-              if (pkg.isNotEmpty && name.isNotEmpty) {
-                final newEntry = AppEntry(
-                  packageName: pkg,
-                  displayName: name,
-                  category: 'Custom',
-                  isEnabled: true,
-                  isCustom: true,
-                );
-                setState(() {
-                  _apps.add(newEntry);
-                });
-                await _storageService.saveAppList(_apps);
-                if (ctx.mounted) Navigator.pop(ctx);
-              }
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            key: const Key('custom_add'),
+            onPressed: () {
+              if (name.text.trim().isNotEmpty && package.text.trim().isNotEmpty) Navigator.pop(ctx, true);
             },
-            child: const Text('ADD'),
+            child: const Text('Add'),
           ),
         ],
       ),
     );
+    if (added != true) return;
+    setState(() => _apps.add(AppEntry(
+          packageName: package.text.trim(),
+          displayName: name.text.trim(),
+          category: 'Custom',
+          isEnabled: true,
+          isCustom: true,
+        )));
+    await _storage!.saveAppList(_apps);
   }
 
-  Future<void> _resetToDefaults() async {
-    final defaults = AppEntry.getDefaultApps();
-    setState(() {
-      _apps = defaults;
-    });
-    await _storageService.saveAppList(_apps);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Reset to default allowlist')),
-    );
+  Future<void> _reset() async {
+    setState(() => _apps = AppEntry.getDefaultApps());
+    await _storage!.saveAppList(_apps);
+    if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Back to the default list')));
   }
+
+  IconData _icon(String category) => switch (category) {
+        'UPI' => Icons.account_balance_wallet_outlined,
+        'Cards' => Icons.credit_card,
+        _ => Icons.account_balance_outlined,
+      };
 
   @override
   Widget build(BuildContext context) {
-    final filtered = _apps.where((app) {
-      final q = _searchQuery.toLowerCase();
-      return app.displayName.toLowerCase().contains(q) ||
-          app.packageName.toLowerCase().contains(q);
+    final theme = Theme.of(context);
+    final shown = _apps.where((a) {
+      final q = _query.toLowerCase();
+      return a.displayName.toLowerCase().contains(q) || a.packageName.toLowerCase().contains(q);
     }).toList();
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Allowed Payment Apps'),
+        title: const Text('Payment apps'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.add),
-            tooltip: 'Add Custom App',
-            onPressed: _addCustomApp,
-          ),
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            tooltip: 'Reset Defaults',
-            onPressed: _resetToDefaults,
-          ),
+          IconButton(key: const Key('add_custom_app'), icon: const Icon(Icons.add), tooltip: 'Add an app', onPressed: _addCustom),
+          IconButton(key: const Key('reset_apps'), icon: const Icon(Icons.restart_alt), tooltip: 'Back to default list', onPressed: _reset),
         ],
       ),
-      body: _isLoading
+      body: _loading
           ? const Center(child: CircularProgressIndicator())
           : Column(
               children: [
-                // Privacy Banner
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                  color: Colors.teal[50],
-                  child: Row(
-                    children: [
-                      Icon(Icons.security, size: 20, color: Colors.teal[800]),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Filtered on this device. Untoggled apps are completely ignored.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.teal[900],
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: InfoBanner(
+                    icon: Icons.security,
+                    message: 'Payment alerts are read only from the apps switched on here. Notifications from every other app are ignored on your phone.',
                   ),
                 ),
-
-                // Search Bar
                 Padding(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: TextField(
-                    decoration: InputDecoration(
-                      hintText: 'Search allowed apps...',
-                      prefixIcon: const Icon(Icons.search),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      isDense: true,
-                    ),
-                    onChanged: (val) => setState(() => _searchQuery = val),
+                    key: const Key('apps_search'),
+                    decoration: const InputDecoration(hintText: 'Search apps', prefixIcon: Icon(Icons.search)),
+                    onChanged: (v) => setState(() => _query = v),
                   ),
                 ),
-
-                // List of Apps
                 Expanded(
-                  child: ListView.separated(
-                    itemCount: filtered.length,
-                    separatorBuilder: (_, __) => const Divider(height: 1),
-                    itemBuilder: (context, idx) {
-                      final app = filtered[idx];
-                      final origIdx = _apps.indexOf(app);
-
-                      return SwitchListTile(
-                        value: app.isEnabled,
-                        title: Text(
-                          app.displayName,
-                          style: const TextStyle(fontWeight: FontWeight.bold),
+                  child: shown.isEmpty
+                      ? const EmptyState(icon: Icons.search_off, title: 'No apps match')
+                      : ListView.separated(
+                          itemCount: shown.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (context, i) {
+                            final app = shown[i];
+                            return SwitchListTile(
+                              key: Key('app_${app.packageName}'),
+                              value: app.isEnabled,
+                              title: Text(app.displayName, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              subtitle: Text(app.packageName, style: theme.textTheme.bodySmall),
+                              secondary: CircleAvatar(
+                                backgroundColor: app.isEnabled ? theme.colorScheme.primaryContainer : theme.colorScheme.surfaceContainerHighest,
+                                child: Icon(
+                                  _icon(app.category),
+                                  size: 20,
+                                  color: app.isEnabled ? theme.colorScheme.onPrimaryContainer : theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                              onChanged: (v) => _toggle(app, v),
+                            );
+                          },
                         ),
-                        subtitle: Text(
-                          app.packageName,
-                          style: TextStyle(fontSize: 12, color: Colors.grey[600]),
-                        ),
-                        secondary: CircleAvatar(
-                          backgroundColor: app.isEnabled ? Colors.teal[100] : Colors.grey[200],
-                          child: Icon(
-                            app.category == 'UPI'
-                                ? Icons.account_balance_wallet
-                                : app.category == 'Cards'
-                                    ? Icons.credit_card
-                                    : Icons.account_balance,
-                            color: app.isEnabled ? Colors.teal[800] : Colors.grey,
-                            size: 20,
-                          ),
-                        ),
-                        onChanged: (val) => _toggleApp(origIdx, val),
-                      );
-                    },
-                  ),
                 ),
               ],
             ),

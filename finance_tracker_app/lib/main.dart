@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:notification_listener_service/notification_listener_service.dart';
+
 import 'screens/startup_gate.dart';
+import 'services/app_services.dart';
 import 'services/background_worker.dart';
 import 'services/notification_handler.dart';
+import 'ui/theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -25,69 +28,27 @@ void main() async {
     debugPrint('NotificationListener stream setup warning: $e');
   }
 
-  runApp(const FinanceTrackerApp());
+  runApp(FinanceTrackerApp(services: AppServices.create()));
 }
 
 class FinanceTrackerApp extends StatelessWidget {
-  const FinanceTrackerApp({super.key});
+  const FinanceTrackerApp({super.key, required this.services});
+
+  final AppServices services;
 
   @override
   Widget build(BuildContext context) {
-    const primaryTeal = Color(0xFF00BFA5);
-    const darkBackground = Color(0xFF121212);
-    const surfaceDark = Color(0xFF1E1E1E);
-
-    return MaterialApp(
-      title: 'Finance Tracker Sync',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.dark,
-      darkTheme: ThemeData(
-        useMaterial3: true,
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: darkBackground,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: primaryTeal,
-          brightness: Brightness.dark,
-          surface: surfaceDark,
-        ),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: surfaceDark,
-          foregroundColor: Colors.white,
-          elevation: 0,
-          centerTitle: false,
-        ),
-        cardTheme: CardThemeData(
-          color: surfaceDark,
-          elevation: 1,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        navigationBarTheme: NavigationBarThemeData(
-          backgroundColor: surfaceDark,
-          indicatorColor: primaryTeal.withValues(alpha: 0.2),
-          labelTextStyle: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) {
-              return const TextStyle(
-                color: primaryTeal,
-                fontWeight: FontWeight.bold,
-                fontSize: 12,
-              );
-            }
-            return const TextStyle(
-              color: Colors.white70,
-              fontSize: 12,
-            );
-          }),
-          iconTheme: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.selected)) {
-              return const IconThemeData(color: primaryTeal);
-            }
-            return const IconThemeData(color: Colors.white70);
-          }),
-        ),
+    return ServicesScope(
+      services: services,
+      child: MaterialApp(
+        title: 'Finance Tracker',
+        debugShowCheckedModeBanner: false,
+        // Follows the phone's light / dark setting
+        themeMode: ThemeMode.system,
+        theme: buildAppTheme(Brightness.light),
+        darkTheme: buildAppTheme(Brightness.dark),
+        home: const StartupGate(),
       ),
-      home: const StartupGate(),
     );
   }
 }

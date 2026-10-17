@@ -301,6 +301,44 @@ def _get_session_factory():
     return _session_factory
 
 
+def decode_verified_token(token: str) -> dict[str, Any]:
+    """Validate a *real* signed session token and nothing else.
+
+    Unlike decode_user_payload this has no demo-token or development fallbacks: an unknown or
+    unsigned token is always a 401. Used where the token alone decides which account data is written to.
+    """
+    clean = token.strip().strip('"').strip("'")
+    if clean.count(".") != 2:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or unauthorized token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        payload = jwt.decode(clean, JWT_SECRET, algorithms=[JWT_ALGORITHM], options={"require": ["exp"]})
+        if payload.get("sub"):
+            return payload
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except jwt.PyJWTError:
+        pass
+
+    if is_auth0_configured():
+        payload = verify_auth0_token(clean)  # raises 401 on any failure
+        if payload.get("sub"):
+            return payload
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or unauthorized token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> dict[str, Any]:

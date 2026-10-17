@@ -1,0 +1,228 @@
+import 'package:flutter/material.dart';
+
+import '../models/permission_state.dart';
+import '../services/app_services.dart';
+import '../services/finance_api.dart';
+import '../ui/widgets.dart';
+import 'activity_log_screen.dart';
+import 'advanced_screen.dart';
+import 'apps_screen.dart';
+import 'bills_screen.dart';
+import 'subscriptions_screen.dart';
+
+/// Account, permissions, the other things the website can do, and the rarely needed settings.
+class MoreScreen extends StatefulWidget {
+  const MoreScreen({super.key, required this.onFixPermissions});
+
+  final VoidCallback onFixPermissions;
+
+  @override
+  State<MoreScreen> createState() => _MoreScreenState();
+}
+
+class _MoreScreenState extends State<MoreScreen> {
+  late Future<bool> _permissionsOk;
+  AppServices? _services;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_services == null) {
+      _services = ServicesScope.of(context);
+      _permissionsOk = _checkPermissions();
+      _services!.dataVersion.addListener(_refreshPermissions);
+    }
+  }
+
+  @override
+  void dispose() {
+    _services?.dataVersion.removeListener(_refreshPermissions);
+    super.dispose();
+  }
+
+  void _refreshPermissions() {
+    if (!mounted) return;
+    final next = _checkPermissions();
+    setState(() {
+      _permissionsOk = next;
+    });
+  }
+
+  Future<bool> _checkPermissions() async {
+    try {
+      final sms = await _services!.permissions.status(AppPermission.sms);
+      final access = await _services!.permissions.status(AppPermission.notificationAccess);
+      return sms == PermStatus.granted && access == PermStatus.granted;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _signOut() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Sign out?'),
+        content: const Text('Payments captured while you are signed out are kept on this phone and sent when you sign in again.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(key: const Key('confirm_sign_out'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Sign out')),
+        ],
+      ),
+    );
+    if (ok == true) await _services!.session.signOut();
+  }
+
+  Future<void> _clearSmsImports() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Remove imported SMS transactions?'),
+        content: const Text(
+          'This deletes every transaction that came from an SMS import, so you can import again with a clean slate. '
+          'Live alerts, statements and entries you added yourself are not touched.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(key: const Key('confirm_clear'), onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final removed = await _services!.api.clearSmsImports();
+      _services!.notifyDataChanged();
+      _toast('Removed $removed imported transaction${removed == 1 ? '' : 's'}');
+    } on ApiException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('Something went wrong. Please try again.');
+    }
+  }
+
+  Future<void> _openDashboard() async {
+    final url = Uri.tryParse(await _services!.storage.getDashboardUrl());
+    if (url != null && url.hasScheme) await _services!.openUrl(url);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final user = _services!.session.user;
+    final initial = (user?.name.isNotEmpty ?? false) ? user!.name[0].toUpperCase() : '?';
+
+    Widget tile(IconData icon, String title, {String? subtitle, Widget? trailing, required VoidCallback onTap, Key? key}) => ListTile(
+          key: key,
+          leading: Icon(icon),
+          title: Text(title),
+          subtitle: subtitle == null ? null : Text(subtitle),
+          trailing: trailing ?? const Icon(Icons.chevron_right),
+          onTap: onTap,
+        );
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('More')),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          SectionCard(
+            child: Row(
+              children: [
+                CircleAvatar(radius: 24, child: Text(initial, style: const TextStyle(fontWeight: FontWeight.w800))),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(user?.name ?? '', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+                      Text(user?.email ?? '', style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+                    ],
+                  ),
+                ),
+                OutlinedButton(key: const Key('sign_out'), onPressed: _signOut, child: const Text('Sign out')),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SectionCard(
+            title: 'Your money',
+            padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
+            child: Column(
+              children: [
+                tile(Icons.event_note_outlined, 'Bills', subtitle: 'Due dates and payments', onTap: () => _push(const BillsScreen()), key: const Key('open_bills')),
+                tile(Icons.autorenew, 'Subscriptions', subtitle: 'Recurring charges and price rises', onTap: () => _push(const SubscriptionsScreen()), key: const Key('open_subscriptions')),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SectionCard(
+            title: 'Capture',
+            padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
+            child: Column(
+              children: [
+                FutureBuilder<bool>(
+                  future: _permissionsOk,
+                  builder: (context, snap) {
+                    final ok = snap.data;
+                    return tile(
+                      Icons.verified_user_outlined,
+                      'Permissions',
+                      subtitle: ok == null ? 'Checking…' : (ok ? 'SMS and notification access allowed' : 'Needs attention'),
+                      trailing: ok == false ? const StatusPill('FIX', tone: Tone.warn) : const Icon(Icons.chevron_right),
+                      onTap: widget.onFixPermissions,
+                      key: const Key('open_permissions'),
+                    );
+                  },
+                ),
+                tile(Icons.account_balance_wallet_outlined, 'Payment apps', subtitle: 'Choose which apps are watched', onTap: () => _push(const AppsScreen()), key: const Key('open_apps')),
+                tile(Icons.history, 'Activity', subtitle: 'What the phone captured and sent', onTap: () => _push(const ActivityLogScreen()), key: const Key('open_activity')),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SectionCard(
+            title: 'Data',
+            padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
+            child: Column(
+              children: [
+                tile(Icons.delete_sweep_outlined, 'Remove imported SMS transactions', subtitle: 'Start an import again from scratch', onTap: _clearSmsImports, key: const Key('clear_sms')),
+                tile(Icons.open_in_new, 'Open dashboard in browser', onTap: _openDashboard, key: const Key('open_dashboard_more')),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          SectionCard(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+            child: Column(
+              children: [
+                tile(Icons.tune, 'Advanced', subtitle: 'Server, test tools', onTap: () => _push(const AdvancedScreen()), key: const Key('open_advanced')),
+                tile(
+                  Icons.info_outline,
+                  'About',
+                  onTap: () => showAboutDialog(
+                    context: context,
+                    applicationName: 'Finance Tracker',
+                    children: const [
+                      Text('Captures your bank and UPI payments from SMS and notifications and shows where your money goes. '
+                          'Message text is screened on your phone; only payment messages are sent to your account.'),
+                    ],
+                  ),
+                  key: const Key('open_about'),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

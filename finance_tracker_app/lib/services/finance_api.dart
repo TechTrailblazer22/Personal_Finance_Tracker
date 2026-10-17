@@ -1,0 +1,185 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import '../models/finance_models.dart';
+import 'storage_service.dart';
+
+enum ApiErrorKind { network, unauthorized, server }
+
+/// A failure the UI can explain in plain words.
+class ApiException implements Exception {
+  final ApiErrorKind kind;
+  final String message;
+  final int? statusCode;
+
+  const ApiException(this.kind, this.message, {this.statusCode});
+
+  @override
+  String toString() => message;
+}
+
+/// Everything the app needs from the server. An interface so screens are tested with a fake.
+abstract class FinanceApi {
+  Future<AuthResult> signIn(String email, String password);
+  Future<AuthResult> register(String name, String email, String password);
+
+  Future<TransactionPage> transactions(TxnQuery query);
+  Future<void> updateCategory(int id, String category);
+
+  /// Deletes the row and blocks look-alike SMS from being imported again.
+  Future<void> markNotATransaction(int id);
+
+  /// Removes the user's SMS-imported rows; returns how many were removed.
+  Future<int> clearSmsImports();
+  Future<void> addManual(ManualTxn txn);
+
+  Future<BillsPage> bills();
+  Future<void> payBill(int id);
+  Future<SubscriptionsPage> subscriptions();
+}
+
+/// Called when the server rejects the session token (expired or revoked).
+typedef UnauthorizedHandler = void Function();
+
+class HttpFinanceApi implements FinanceApi {
+  HttpFinanceApi(this._storage, {http.Client? client, this.timeout = const Duration(seconds: 40)})
+      : _client = client ?? http.Client();
+
+  final StorageService _storage;
+  final http.Client _client;
+
+  /// Free hosting can take 30+ seconds to wake up, so this is generous.
+  final Duration timeout;
+
+  UnauthorizedHandler? onUnauthorized;
+
+  Future<dynamic> _send(
+    String method,
+    String path, {
+    Map<String, String>? query,
+    Object? body,
+    bool authenticated = true,
+  }) async {
+    final base = (await _storage.getServerUrl()).replaceAll(RegExp(r'/+$'), '');
+    final uri = Uri.parse('$base/api$path').replace(queryParameters: query);
+    final headers = <String, String>{'Accept': 'application/json'};
+    if (body != null) headers['Content-Type'] = 'application/json';
+    if (authenticated) {
+      final token = await _storage.getSessionToken();
+      if (token != null) headers['Authorization'] = 'Bearer $token';
+    }
+
+    http.Response response;
+    try {
+      final encoded = body == null ? null : jsonEncode(body);
+      final request = switch (method) {
+        'GET' => _client.get(uri, headers: headers),
+        'POST' => _client.post(uri, headers: headers, body: encoded),
+        'PUT' => _client.put(uri, headers: headers, body: encoded),
+        'DELETE' => _client.delete(uri, headers: headers),
+        _ => throw ArgumentError('Unsupported method $method'),
+      };
+      response = await request.timeout(timeout);
+    } on TimeoutException {
+      throw const ApiException(
+        ApiErrorKind.network,
+        'The server is taking too long to respond. It may be waking up: wait a few seconds and try again.',
+      );
+    } on SocketException {
+      throw const ApiException(ApiErrorKind.network, 'No internet connection. Check your network and try again.');
+    } on http.ClientException {
+      throw const ApiException(ApiErrorKind.network, 'Could not reach the server. Check your connection and try again.');
+    }
+
+    final decoded = _decode(response.body);
+    if (response.statusCode >= 200 && response.statusCode < 300) return decoded;
+
+    final detail = decoded is Map && decoded['detail'] is String ? decoded['detail'] as String : null;
+    if (response.statusCode == 401 && authenticated) {
+      onUnauthorized?.call();
+      throw const ApiException(
+        ApiErrorKind.unauthorized,
+        'Your session has expired. Please sign in again.',
+        statusCode: 401,
+      );
+    }
+    throw ApiException(
+      response.statusCode == 401 ? ApiErrorKind.unauthorized : ApiErrorKind.server,
+      detail ?? 'Something went wrong on the server (${response.statusCode}). Please try again.',
+      statusCode: response.statusCode,
+    );
+  }
+
+  dynamic _decode(String body) {
+    if (body.isEmpty) return null;
+    try {
+      return jsonDecode(body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  AuthResult _auth(dynamic json) {
+    if (json is! Map || json['token'] is! String || json['user'] is! Map) {
+      throw const ApiException(ApiErrorKind.server, 'Unexpected response from the server.');
+    }
+    return AuthResult(json['token'] as String, SessionUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)));
+  }
+
+  @override
+  Future<AuthResult> signIn(String email, String password) async =>
+      _auth(await _send('POST', '/auth/login', body: {'email': email, 'password': password}, authenticated: false));
+
+  @override
+  Future<AuthResult> register(String name, String email, String password) async => _auth(await _send(
+        'POST',
+        '/auth/register',
+        body: {'name': name, 'email': email, 'password': password},
+        authenticated: false,
+      ));
+
+  Map<String, dynamic> _map(dynamic json) {
+    if (json is Map) return Map<String, dynamic>.from(json);
+    throw const ApiException(ApiErrorKind.server, 'Unexpected response from the server.');
+  }
+
+  @override
+  Future<TransactionPage> transactions(TxnQuery query) async =>
+      TransactionPage.fromJson(_map(await _send('GET', '/transactions', query: query.toParams())));
+
+  @override
+  Future<void> updateCategory(int id, String category) async {
+    await _send('PUT', '/transactions/$id/category', body: {'category': category});
+  }
+
+  @override
+  Future<void> markNotATransaction(int id) async {
+    await _send('POST', '/transactions/$id/not-a-transaction');
+  }
+
+  @override
+  Future<int> clearSmsImports() async {
+    final json = _map(await _send('DELETE', '/transactions/imported/sms'));
+    return (json['removed'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
+  Future<void> addManual(ManualTxn txn) async {
+    await _send('POST', '/transactions/manual', body: txn.toJson());
+  }
+
+  @override
+  Future<BillsPage> bills() async => BillsPage.fromJson(_map(await _send('GET', '/bills')));
+
+  @override
+  Future<void> payBill(int id) async {
+    await _send('PUT', '/bills/$id/pay');
+  }
+
+  @override
+  Future<SubscriptionsPage> subscriptions() async =>
+      SubscriptionsPage.fromJson(_map(await _send('GET', '/subscriptions')));
+}

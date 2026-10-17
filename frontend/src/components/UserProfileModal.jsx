@@ -12,6 +12,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
+import AppPasswordSection from './AppPasswordSection';
 
 export default function UserProfileModal({ isOpen, onClose }) {
   const { user, logout, isAuth0Configured } = useAuth();
@@ -91,6 +92,9 @@ export default function UserProfileModal({ isOpen, onClose }) {
             </div>
           </div>
         </div>
+
+        {/* Password for signing in to the mobile app */}
+        <AppPasswordSection email={user.email} />
 
         {/* Compliance guarantees */}
         <div className="profile-guarantee-box">

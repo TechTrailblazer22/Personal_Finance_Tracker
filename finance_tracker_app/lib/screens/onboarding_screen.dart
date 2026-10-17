@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
 import '../models/permission_state.dart';
+import '../services/app_services.dart';
 import '../services/onboarding_controller.dart';
 import '../services/permission_service.dart';
 import '../services/storage_service.dart';
+import '../ui/widgets.dart';
 
 /// First-run flow: links the account email, asks for the SMS and notification permissions
 /// automatically, and walks the user through Android's "Allow restricted settings" gate.
@@ -24,10 +26,6 @@ class OnboardingScreen extends StatefulWidget {
   final OnboardingController? controller;
   final StorageService? storage;
 
-  static final RegExp _emailPattern = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-
-  static bool isValidEmail(String value) => _emailPattern.hasMatch(value.trim());
-
   @override
   State<OnboardingScreen> createState() => _OnboardingScreenState();
 }
@@ -36,17 +34,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
   late final OnboardingController _controller =
       widget.controller ?? OnboardingController(AndroidPermissionGateway());
   late final StorageService _storage = widget.storage ?? StorageService();
-  final TextEditingController _email = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onChanged);
-    _email.addListener(_onChanged);
-    _storage.getUserEmail().then((saved) {
-      if (mounted && _email.text.isEmpty) _email.text = saved;
-    });
     // Ask straight away: the system SMS dialog appears as soon as the screen is up
     WidgetsBinding.instance.addPostFrameCallback((_) => _controller.runFirstOpenSequence());
   }
@@ -55,7 +48,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_onChanged);
-    _email.dispose();
     if (widget.controller == null) _controller.dispose();
     super.dispose();
   }
@@ -70,16 +62,12 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
     if (state == AppLifecycleState.resumed) _controller.onAppResumed();
   }
 
-  bool get _emailOk => OnboardingScreen.isValidEmail(_email.text);
-
   Future<void> _continue() async {
-    await _storage.setUserEmail(_email.text.trim().toLowerCase());
     await _storage.setOnboardingSkipped(false);
     widget.onFinished();
   }
 
   Future<void> _skip() async {
-    if (_emailOk) await _storage.setUserEmail(_email.text.trim().toLowerCase());
     await _storage.setOnboardingSkipped(true);
     widget.onFinished();
   }
@@ -88,7 +76,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final snap = _controller.snapshot;
-    final ready = snap.requiredGranted && _emailOk;
+    final ready = snap.requiredGranted;
+    final signedInAs = ServicesScope.maybeOf(context)?.session.user?.email;
 
     return Scaffold(
       body: SafeArea(
@@ -104,27 +93,20 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
                       style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6),
                   Text(
-                    'Three quick steps so your payments show up on your dashboard automatically.',
+                    'Allow a few permissions so your payments are captured automatically.',
                     style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                   const SizedBox(height: 20),
-                  _stepHeader(theme, '1', 'Your account'),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const Key('email_field'),
-                    controller: _email,
-                    keyboardType: TextInputType.emailAddress,
-                    autocorrect: false,
-                    decoration: InputDecoration(
-                      labelText: 'Email you sign in with on the website',
-                      prefixIcon: const Icon(Icons.alternate_email),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                      errorText: _email.text.isNotEmpty && !_emailOk ? 'Enter a valid email address' : null,
-                      helperText: 'Payments from this phone appear under this account',
+                  if (signedInAs != null) ...[
+                    InfoBanner(
+                      key: const Key('signed_in_as'),
+                      message: 'Signed in as $signedInAs',
+                      tone: Tone.good,
+                      icon: Icons.verified_user_outlined,
                     ),
-                  ),
-                  const SizedBox(height: 22),
-                  _stepHeader(theme, '2', 'Permissions'),
+                    const SizedBox(height: 20),
+                  ],
+                  _stepHeader(theme, '1', 'Permissions'),
                   const SizedBox(height: 8),
                   // Right under the header, so it is on screen exactly when a permission gets blocked
                   if (snap.needsRestrictedSettingsHelp) _restrictedSettingsHelp(theme),
@@ -171,7 +153,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
                           const Icon(Icons.check_circle, color: Colors.green),
                           const SizedBox(width: 8),
                           Expanded(
-                            child: Text('Permissions done. ${_emailOk ? "You are ready." : "Enter your email to continue."}',
+                            child: Text('Permissions done. You are ready.',
                                 style: theme.textTheme.bodyMedium?.copyWith(color: Colors.green)),
                           ),
                         ],

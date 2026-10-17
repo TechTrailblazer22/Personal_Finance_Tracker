@@ -63,13 +63,13 @@ class ApiClient {
   Future<ApiResponse> sendNotification(Map<String, dynamic> payload) async {
     try {
       final serverUrl = await _storageService.getServerUrl();
-      final token = await _storageService.getApiToken();
+      final token = await _storageService.getIngestToken();
 
       if (token == null || token.isEmpty) {
         return ApiResponse(
           isSuccess: false,
           statusCode: 401,
-          message: 'API token not configured',
+          message: 'Not signed in',
         );
       }
 
@@ -98,10 +98,12 @@ class ApiClient {
                   : 'Ignored (${data['reason'] ?? 'filter'})',
         );
       } else if (response.statusCode == 401) {
+        // Expired or revoked session: keep the data (it is queued) and let the user sign in again
         return ApiResponse(
           isSuccess: false,
           statusCode: 401,
-          message: 'Unauthorized: Invalid API token',
+          message: 'Session expired. Please sign in again.',
+          isAuthError: true,
         );
       } else {
         return ApiResponse(
@@ -141,13 +143,13 @@ class ApiClient {
   }) async {
     try {
       final serverUrl = await _storageService.getServerUrl();
-      final token = await _storageService.getApiToken();
+      final token = await _storageService.getIngestToken();
 
       if (token == null || token.isEmpty) {
         return ApiResponse(
           isSuccess: false,
           statusCode: 401,
-          message: 'API token not configured',
+          message: 'Not signed in',
         );
       }
 
@@ -173,6 +175,13 @@ class ApiClient {
           statusCode: 200,
           data: data,
           message: data['message'] ?? 'Import complete',
+        );
+      } else if (response.statusCode == 401) {
+        return ApiResponse(
+          isSuccess: false,
+          statusCode: 401,
+          message: 'Session expired. Please sign in again.',
+          isAuthError: true,
         );
       } else {
         return ApiResponse(
@@ -225,11 +234,15 @@ class ApiResponse {
   final Map<String, dynamic>? data;
   final bool isNetworkError;
 
+  /// The server rejected our credentials (401): retry after signing in again, never discard.
+  final bool isAuthError;
+
   ApiResponse({
     required this.isSuccess,
     required this.statusCode,
     required this.message,
     this.data,
     this.isNetworkError = false,
+    this.isAuthError = false,
   });
 }
