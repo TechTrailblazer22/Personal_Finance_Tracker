@@ -513,6 +513,45 @@ def _display_when(r: Transaction) -> tuple[str, Optional[str]]:
     return dt_info["date"], None
 
 
+class PeriodTotals:
+    """Credit / debit / net totals using the same definitions as the Overview page.
+
+    Spend is debit + bill, income is credit. Investments (IPO, SIP) are tracked separately so
+    they do not distort net: net = credit - debit.
+    """
+
+    def __init__(self) -> None:
+        self.credit = 0.0
+        self.debit = 0.0
+        self.invested = 0.0
+        self.credit_count = 0
+        self.debit_count = 0
+        self.invested_count = 0
+
+    def add(self, txn_type: Optional[str], amount: float, count: int = 1) -> None:
+        if txn_type == "credit":
+            self.credit += amount
+            self.credit_count += count
+        elif txn_type in ("debit", "bill"):
+            self.debit += amount
+            self.debit_count += count
+        elif txn_type == "investment":
+            self.invested += amount
+            self.invested_count += count
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "total_credit": round(self.credit, 2),
+            "total_debit": round(self.debit, 2),
+            "net": round(self.credit - self.debit, 2),
+            "total_invested": round(self.invested, 2),
+            "credit_count": self.credit_count,
+            "debit_count": self.debit_count,
+            "invested_count": self.invested_count,
+            "count": self.credit_count + self.debit_count + self.invested_count,
+        }
+
+
 def _txn_to_item(r: Transaction) -> dict[str, Any]:
     """Serialize a Transaction row into the dict shape the web app consumes."""
     dt_info = _format_date_info(r.date)
@@ -977,14 +1016,23 @@ def api_get_transactions(
 
     ordered = select(Transaction).where(*filters).order_by(Transaction.date.desc(), Transaction.id.desc())
 
+    totals = PeriodTotals()
     if week and week.lower() != "all":
         # Week keys are derived (%W) rather than stored, so this one filter runs in Python
         rows = [r for r in session.scalars(ordered).all() if _format_date_info(r.date)["week_key"] == week]
         total = len(rows)
         page = rows[offset : offset + limit]
+        for r in rows:
+            totals.add(r.type, float(r.amount))
     else:
         total = session.scalar(select(func.count(Transaction.id)).where(*filters)) or 0
         page = list(session.scalars(ordered.limit(limit).offset(offset)).all())
+        for txn_type, amount_sum, n in session.execute(
+            select(Transaction.type, func.coalesce(func.sum(Transaction.amount), 0.0), func.count(Transaction.id))
+            .where(*filters)
+            .group_by(Transaction.type)
+        ):
+            totals.add(txn_type, float(amount_sum), int(n))
 
     return {
         "total": total,
@@ -992,6 +1040,7 @@ def api_get_transactions(
         "limit": limit,
         "items": [_txn_to_item(r) for r in page],
         "categories": VALID_CATEGORIES,
+        "period_summary": totals.as_dict(),
     }
 
 
@@ -1526,6 +1575,9 @@ def api_sms_bulk_import(
     pending_txns: list[Transaction] = []
     reasons: Counter[str] = Counter()
     llm_calls = 0
+    # Totals of every distinct payment found in this request (already-stored ones included), so the
+    # app can show credit / debit / net for the window it scanned without a separate read endpoint
+    window_totals = PeriodTotals()
 
     # Templates the user (or the LLM judge) already rejected are skipped without re-evaluation
     verdicts = SqlVerdictStore(session, user_id)
@@ -1577,6 +1629,7 @@ def api_sms_bulk_import(
                 duplicates += 1
                 continue
             seen_hashes.add(dedup_h)
+            window_totals.add(txn_type, amount)
 
             # 2. Database duplicate check
             exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
@@ -1649,6 +1702,7 @@ def api_sms_bulk_import(
         "duplicates": duplicates,
         "ignored": ignored,
         "reasons": dict(reasons.most_common()),
+        "summary": window_totals.as_dict(),
         "items": imported_items,
         "message": f"Successfully imported {imported} transactions ({duplicates} duplicates skipped, {ignored} non-payment messages skipped).",
     }

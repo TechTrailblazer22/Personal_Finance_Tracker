@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import '../models/sms_import_summary.dart';
 import '../models/sms_time_window.dart';
 import '../services/api_client.dart';
 import '../services/sms_prefilter.dart';
@@ -125,6 +126,7 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
       int cumulativeIgnored = rawMessages.length - financialMessages.length;
       final List<Map<String, dynamic>> importedItems = [];
       final Map<String, int> skippedReasons = {};
+      var windowSummary = SmsImportSummary.empty;
 
       for (int i = 0; i < totalBatches; i++) {
         final start = i * batchSize;
@@ -138,6 +140,7 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           cumulativeImported += (res.data!['imported'] as int? ?? 0);
           cumulativeDuplicates += (res.data!['duplicates'] as int? ?? 0);
           cumulativeIgnored += (res.data!['ignored'] as int? ?? 0);
+          windowSummary = windowSummary + SmsImportSummary.fromJson(res.data!['summary']);
           for (final entry in ((res.data!['reasons'] as Map?) ?? {}).entries) {
             skippedReasons[entry.key.toString()] = (skippedReasons[entry.key.toString()] ?? 0) + (entry.value as int);
           }
@@ -160,6 +163,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           'ignored': cumulativeIgnored,
           'items': importedItems,
           'reasons': skippedReasons,
+          'summary': windowSummary,
+          'window': window.label,
           'message': 'Scanned ${rawMessages.length} messages from ${window.label} (${financialMessages.length} financial alerts). Successfully imported $cumulativeImported transactions.',
         };
         _statusText = 'Import complete!';
@@ -194,6 +199,58 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
     'blocked_by_llm': 'known ads',
     'ambiguous_unverified': 'unclear (not imported)',
   };
+
+  /// Total credit, total debit and net for the scanned window (e.g. "September 2026").
+  List<Widget> _buildPeriodSummary(ThemeData theme) {
+    final summary = _importResult?['summary'];
+    if (summary is! SmsImportSummary || summary.count == 0) return const [];
+    final money = NumberFormat('#,##0.00', 'en_IN');
+    final netColor = summary.net >= 0 ? Colors.green : Colors.redAccent;
+
+    Widget stat(String label, String value, String sub, Color? color) => Expanded(
+          child: Column(
+            children: [
+              Text(label, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(value, style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: color)),
+              ),
+              const SizedBox(height: 2),
+              Text(sub, style: theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+            ],
+          ),
+        );
+
+    return [
+      const Divider(height: 28),
+      Text(
+        'Summary · ${_importResult?['window'] ?? ''}',
+        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+      ),
+      const SizedBox(height: 12),
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          stat('Total credit', '₹${money.format(summary.credit)}', '${summary.creditCount} txns', Colors.green),
+          stat('Total debit', '₹${money.format(summary.debit)}', '${summary.debitCount} txns', Colors.redAccent),
+          stat(
+            'Net',
+            '${summary.net >= 0 ? '+' : '-'}₹${money.format(summary.net.abs())}',
+            'credit − debit',
+            netColor,
+          ),
+        ],
+      ),
+      if (summary.invested > 0) ...[
+        const SizedBox(height: 8),
+        Text(
+          'Invested (IPO / SIP, not in net): ₹${money.format(summary.invested)}',
+          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      ],
+    ];
+  }
 
   List<Widget> _buildSkippedSummary(ThemeData theme) {
     final reasons = (_importResult?['reasons'] as Map?) ?? {};
@@ -555,6 +612,7 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
                           ),
                         ],
                       ),
+                      ..._buildPeriodSummary(theme),
                       ..._buildSkippedSummary(theme),
                       ..._buildImportedList(theme),
                       const SizedBox(height: 16),

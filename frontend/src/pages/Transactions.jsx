@@ -4,7 +4,18 @@ import SourceBadge from '../components/SourceBadge';
 import EmptyState from '../components/EmptyState';
 import { SkeletonTable } from '../components/Skeleton';
 import StatementUploadModal from '../components/StatementUploadModal';
+import PeriodSummary from '../components/PeriodSummary';
 import { api } from '../api';
+
+// Last 24 calendar months, newest first, as { value: 'YYYY-MM', label: 'September 2026' }
+function recentMonthOptions(count = 24) {
+  const now = new Date();
+  return Array.from({ length: count }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    return { value, label: d.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) };
+  });
+}
 
 export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   const [transactions, setTransactions] = useState([]);
@@ -16,6 +27,10 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   const [typeFilter, setTypeFilter] = useState('All');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [sourceFilter, setSourceFilter] = useState('All');
+  const [monthFilter, setMonthFilter] = useState('All');
+  const [periodSummary, setPeriodSummary] = useState(null);
+  const [totalCount, setTotalCount] = useState(0);
+  const monthOptions = React.useMemo(() => recentMonthOptions(), []);
   const [updatingId, setUpdatingId] = useState(null);
   const [removingId, setRemovingId] = useState(null);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -33,9 +48,12 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         type: typeFilter,
         category: categoryFilter,
         source: sourceFilter,
+        month: monthFilter,
         limit: 200,
       });
       setTransactions(data.items || []);
+      setPeriodSummary(data.period_summary || null);
+      setTotalCount(data.total ?? (data.items || []).length);
       if (data.categories?.length) setCategories(data.categories);
     } catch (err) {
       if (!silent) {
@@ -53,7 +71,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   useEffect(() => {
     // Live updates arrive through refreshKey, which App bumps when the transaction count changes
     loadTransactions();
-  }, [typeFilter, categoryFilter, sourceFilter, refreshKey]);
+  }, [typeFilter, categoryFilter, sourceFilter, monthFilter, refreshKey]);
 
   // Debounced search
   useEffect(() => {
@@ -86,6 +104,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
       setRemovingId(t.id);
       const res = await api.markNotTransaction(t.id);
       setTransactions(prev => prev.filter(x => x.id !== t.id));
+      loadTransactions(true); // refresh the credit / debit / net totals
       onShowToast?.(res.template_blocked ? 'Removed. Look-alike messages will be skipped from now on.' : 'Removed.', 'success');
     } catch (err) {
       onShowToast?.(`Could not remove transaction: ${err.message}`, 'error');
@@ -148,6 +167,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   }, {});
 
   const groupKeys = Object.keys(groupedTransactions);
+  const hasActiveFilters = Boolean(searchQuery) || typeFilter !== 'All' || categoryFilter !== 'All' || sourceFilter !== 'All' || monthFilter !== 'All';
 
   return (
     <div className="page-container page-transition-wrapper">
@@ -165,6 +185,19 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
               onChange={e => setSearchQuery(e.target.value)}
             />
           </div>
+
+          {/* Filter: Month (drives the credit / debit / net summary) */}
+          <select
+            className="form-select"
+            value={monthFilter}
+            onChange={e => setMonthFilter(e.target.value)}
+            title="Show one month, with its total credit, debit and net"
+          >
+            <option value="All">All Time</option>
+            {monthOptions.map(m => (
+              <option key={m.value} value={m.value}>{m.label}</option>
+            ))}
+          </select>
 
           {/* Filter: Type */}
           <select
@@ -233,10 +266,18 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
 
         {/* Results summary bar */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', color: '#94a3b8', marginTop: '6px' }}>
-          <span>Showing <b>{transactions.length}</b> transactions across <b>{groupKeys.length}</b> date groups</span>
+          <span>
+            Showing <b>{transactions.length}</b>{totalCount > transactions.length ? <> of <b>{totalCount}</b></> : null} transactions across <b>{groupKeys.length}</b> date groups
+          </span>
           <span>Click any category dropdown to re-categorize instantly</span>
         </div>
       </div>
+
+      {/* Total credit / debit / net for the selected period and filters */}
+      <PeriodSummary
+        summary={periodSummary}
+        label={monthFilter === 'All' ? 'All time' : (monthOptions.find(m => m.value === monthFilter)?.label || monthFilter)}
+      />
 
       {/* Transactions Table */}
       <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
@@ -249,17 +290,18 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
             icon={Receipt}
             title="No matching transactions"
             description={
-              searchQuery || typeFilter !== 'All' || categoryFilter !== 'All' || sourceFilter !== 'All'
+              hasActiveFilters
                 ? 'Try clearing the search query or adjusting your filters.'
                 : 'No transactions found. Sync Gmail or perform a UPI transaction on your phone.'
             }
             actionText={
-              searchQuery || typeFilter !== 'All' || categoryFilter !== 'All' || sourceFilter !== 'All'
+              hasActiveFilters
                 ? 'Clear Filters'
                 : 'Sync Gmail Statements'
             }
             onAction={() => {
-              if (searchQuery || typeFilter !== 'All' || categoryFilter !== 'All' || sourceFilter !== 'All') {
+              if (hasActiveFilters) {
+                setMonthFilter('All');
                 setSearchQuery('');
                 setTypeFilter('All');
                 setCategoryFilter('All');
