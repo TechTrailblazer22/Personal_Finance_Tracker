@@ -436,7 +436,7 @@ class SmsVerifier:
             except Exception:
                 pass
 
-        return now.strftime("%Y-%m-%d")
+        return None
 
     def is_promotional_or_ad(self, text: str) -> tuple[bool, str]:
         """Check if message is a promotional ad, cashback offer, scratch card, or loan pitch."""
@@ -581,7 +581,13 @@ class SmsVerifier:
     # Orchestrator: Classify Single SMS
     # --------------------------------------------------------------------------
 
-    def classify_sms(self, text: str, sender: str = "", use_llm: bool = True) -> SmsClassification:
+    def classify_sms(
+        self,
+        text: str,
+        sender: str = "",
+        received_at: Optional[Union[int, float, str]] = None,
+        use_llm: bool = True,
+    ) -> SmsClassification:
         """Classify incoming SMS, filter promotional ads, and extract financial fields."""
         raw_text = (text or "").strip()
         if not raw_text:
@@ -621,8 +627,10 @@ class SmsVerifier:
                 raw_snippet=raw_text[:60],
             )
 
-        # Extract transaction date from body (with fallback to current date)
-        extracted_date = self.extract_date_from_body(raw_text)
+        # Extract transaction date from body (with fallback to delivery timestamp, then current date)
+        extracted_date = self.extract_date_from_body(raw_text, fallback_ts=received_at)
+        if not extracted_date:
+            extracted_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
         # 4. Check for positive transaction signal (banking keywords, account number, or balance)
         has_signals = self.has_positive_transaction_signal(raw_text)

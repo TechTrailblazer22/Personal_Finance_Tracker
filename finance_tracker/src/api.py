@@ -1492,8 +1492,13 @@ def api_sms_bulk_import(
             sender = (msg.sender or "").strip()
 
             # Smart classification: filters cashback ads, scratch cards, loan spam,
-            # and disambiguates phone numbers from payment amounts and UPI refs
-            classification = sms_verifier.classify_sms(text=body, sender=sender, use_llm=True)
+            # disambiguates phone numbers, and accurately extracts transaction dates
+            classification = sms_verifier.classify_sms(
+                text=body,
+                sender=sender,
+                received_at=msg.received_at,
+                use_llm=True,
+            )
             if not classification.accepted or not classification.amount or classification.amount <= 0:
                 ignored += 1
                 continue
@@ -1507,7 +1512,11 @@ def api_sms_bulk_import(
 
             # Parse transaction date: prioritize actual date embedded in SMS body text
             # falling back to device received_at timestamp or current time
-            date_str = classification.date or sms_verifier.extract_date_from_body(body, fallback_ts=msg.received_at)
+            date_str = (
+                classification.date
+                or sms_verifier.extract_date_from_body(body, fallback_ts=msg.received_at)
+                or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            )
 
             # Categorize
             try:
@@ -1530,21 +1539,27 @@ def api_sms_bulk_import(
 
             dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|{unique_ref}|sms"
             dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
-            legacy_dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
-            legacy_dedup_h = hashlib.sha256(legacy_dedup_raw.encode("utf-8")).hexdigest()
 
-            # 1. In-batch duplicate check
-            if dedup_h in seen_hashes or legacy_dedup_h in seen_hashes:
+            # 1. In-batch duplicate check (only blocks identical messages with the exact same unique_ref)
+            if dedup_h in seen_hashes:
                 duplicates += 1
                 continue
             seen_hashes.add(dedup_h)
-            seen_hashes.add(legacy_dedup_h)
 
-            # 2. Database duplicate check (checks both unique timestamp/ref hash and legacy hash)
-            exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash.in_([dedup_h, legacy_dedup_h])))
+            # 2. Database duplicate check by unique hash
+            exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
             if exists:
                 duplicates += 1
                 continue
+
+            # Fallback: if this message has no unique_ref, check legacy hash to avoid duplicates
+            if not unique_ref:
+                legacy_dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
+                legacy_dedup_h = hashlib.sha256(legacy_dedup_raw.encode("utf-8")).hexdigest()
+                exists_legacy = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == legacy_dedup_h))
+                if exists_legacy:
+                    duplicates += 1
+                    continue
 
             txn = Transaction(
                 user_id=user_id,

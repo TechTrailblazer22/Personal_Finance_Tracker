@@ -75,14 +75,13 @@ class MainActivity : FlutterActivity() {
             Telephony.Sms.BODY,
             Telephony.Sms.DATE
         )
-        val selection = if (sinceMs > 0L) "${Telephony.Sms.DATE} >= ?" else null
-        val selectionArgs = if (sinceMs > 0L) arrayOf(sinceMs.toString()) else null
 
+        // Pass null selection to ensure 100% compatibility across all Android OEM skins (OneUI, MIUI, ColorOS)
         val cursor = contentResolver.query(
             uri,
             projection,
-            selection,
-            selectionArgs,
+            null,
+            null,
             "${Telephony.Sms.DATE} DESC"
         )
         cursor?.use {
@@ -93,11 +92,16 @@ class MainActivity : FlutterActivity() {
             val dateIdx = it.getColumnIndex(Telephony.Sms.DATE)
 
             while (it.moveToNext() && list.size < limit) {
+                val date = if (dateIdx != -1) it.getLong(dateIdx) else System.currentTimeMillis()
+                // Stop scanning when messages are older than the requested time window
+                if (sinceMs > 0L && date < sinceMs) {
+                    break
+                }
+
                 val id = if (idIdx != -1) it.getLong(idIdx) else 0L
                 val threadId = if (threadIdx != -1) it.getLong(threadIdx) else 0L
                 val address = if (addressIdx != -1) it.getString(addressIdx) ?: "" else ""
                 val body = if (bodyIdx != -1) it.getString(bodyIdx) ?: "" else ""
-                val date = if (dateIdx != -1) it.getLong(dateIdx) else System.currentTimeMillis()
 
                 list.add(mapOf(
                     "sms_id" to id,
