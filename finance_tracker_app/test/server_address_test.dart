@@ -1,107 +1,125 @@
 import 'dart:convert';
 
+import 'package:finance_tracker_app/models/finance_models.dart';
 import 'package:finance_tracker_app/screens/auth_screen.dart';
+import 'package:finance_tracker_app/screens/more_screen.dart';
+import 'package:finance_tracker_app/services/api_client.dart';
 import 'package:finance_tracker_app/services/finance_api.dart';
 import 'package:finance_tracker_app/services/storage_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'test_support.dart';
 
 http.Response json(Object body, [int status = 200]) =>
     http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
 
+/// Every kind of address an older version, a typo or a stray tap could have left on a phone.
+const poisoned = [
+  'https://aditya-finance-backend.onrender.com/api',
+  'https://aditya-finance-backend.onrender.com/api/',
+  'https://aditya-finance-backend.onrender.com/api/health',
+  'https://aditya-finance-backend.onrender.com/notifications',
+  'https://aditya-finance-backend.onrender.com/sms/bulk',
+  'https://aditya-finance-frontend.onrender.com',
+  'http://192.168.1.2:8000',
+  'http://10.0.2.2:8000',
+  'http://192.168.1.2',
+  'aditya-finance-backend.onrender.com/api',
+  'not a url at all',
+  '   ',
+  '',
+  'https://',
+  'ftp://example.com',
+  'https://example.com/some/other/path',
+];
+
 void main() {
-  group('normalizeServerUrl', () {
-    test('strips what the app adds itself, which is what caused "Not Found"', () {
-      for (final (input, expected) in [
-        ('https://aditya-finance-backend.onrender.com', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/api', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/api/', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/health', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/api/health', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/notifications', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/sms/bulk', 'https://aditya-finance-backend.onrender.com'),
-        ('https://aditya-finance-backend.onrender.com/api/sms/bulk', 'https://aditya-finance-backend.onrender.com'),
-        ('  https://x.test/api?token=1#top  ', 'https://x.test'),
-      ]) {
-        expect(normalizeServerUrl(input), expected, reason: input);
+  group('a client can never end up on a bad server address', () {
+    for (final bad in poisoned) {
+      test('saved "$bad" is ignored, deleted, and the built-in server is used', () async {
+        resetStorage(prefs: {'finance_tracker_server_url': bad});
+        final storage = StorageService();
+
+        expect(await storage.getServerUrl(), defaultServerUrl);
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.containsKey('finance_tracker_server_url'), isFalse, reason: 'the stale value is purged for good');
+        expect(await storage.getServerUrl(), defaultServerUrl);
+      });
+    }
+
+    test('the default is the production Render backend', () {
+      expect(defaultServerUrl, 'https://aditya-finance-backend.onrender.com');
+    });
+
+    test('a fresh install uses the default', () async {
+      resetStorage();
+      expect(await StorageService().getServerUrl(), defaultServerUrl);
+    });
+
+    test('trying to save a custom address as a normal user has no effect', () async {
+      resetStorage();
+      final storage = StorageService();
+      await storage.setServerUrl('http://evil.test');
+      expect(await storage.getServerUrl(), defaultServerUrl);
+    });
+
+    test('NO endpoint the app calls can ever produce /api/api or a wrong host, whatever was saved', () async {
+      for (final bad in poisoned) {
+        resetStorage(secure: signedInSecure(), prefs: {'finance_tracker_server_url': bad});
+        final storage = StorageService();
+        final requested = <Uri>[];
+        final client = MockClient((req) async {
+          requested.add(req.url);
+          if (req.url.path.endsWith('/auth/login') || req.url.path.endsWith('/auth/register')) {
+            return json({'token': 't', 'user': {'sub': 'local|a@b.com', 'email': 'a@b.com', 'name': 'A'}});
+          }
+          if (req.url.path.contains('/transactions') && req.method == 'GET') {
+            return json({'items': [], 'total': 0, 'categories': [], 'period_summary': {}});
+          }
+          if (req.url.path.endsWith('/bills')) return json({'items': [], 'pending_count': 0, 'pending_amount': 0});
+          if (req.url.path.endsWith('/subscriptions')) return json({'items': [], 'total_monthly': 0});
+          if (req.url.path.endsWith('/imported/sms')) return json({'removed': 0});
+          if (req.url.path.endsWith('/sms/bulk')) return json({'imported': 0, 'duplicates': 0, 'ignored': 0});
+          if (req.url.path.endsWith('/health')) return json({'status': 'ok'});
+          return json({'status': 'ok', 'processed': true});
+        });
+
+        final api = HttpFinanceApi(storage, client: client);
+        final uploads = ApiClient(storageService: storage, httpClient: client);
+
+        await api.signIn('a@b.com', 'secret1');
+        await api.register('A', 'a@b.com', 'secret1');
+        await api.transactions(const TxnQuery(month: '2026-09'));
+        await api.updateCategory(1, 'Food');
+        await api.markNotATransaction(1);
+        await api.clearSmsImports();
+        await api.addManual(const ManualTxn(date: '2026-09-01', amount: 1, merchant: 'x', type: 'debit'));
+        await api.bills();
+        await api.payBill(1);
+        await api.subscriptions();
+        await uploads.bulkImportSms([
+          {'sender': 'x', 'body': 'y', 'received_at': 1}
+        ]);
+        await uploads.sendNotification({'package_name': 'p', 'posted_at': 1});
+        await uploads.testHealthConnection(await storage.getServerUrl());
+
+        expect(requested, isNotEmpty);
+        for (final uri in requested) {
+          expect(uri.host, 'aditya-finance-backend.onrender.com', reason: 'saved "$bad" -> $uri');
+          expect(uri.scheme, 'https', reason: '$uri');
+          expect(uri.path.contains('/api/api'), isFalse, reason: '$uri');
+          expect(uri.path.startsWith('/api/') || uri.path == '/notifications' || uri.path == '/sms/bulk' || uri.path == '/health', isTrue, reason: '$uri');
+        }
       }
     });
 
-    test('adds a scheme when it is missing', () {
-      expect(normalizeServerUrl('aditya-finance-backend.onrender.com'), 'https://aditya-finance-backend.onrender.com');
-      expect(normalizeServerUrl('192.168.1.2:8000'), 'http://192.168.1.2:8000');
-      expect(normalizeServerUrl('localhost:8000/api'), 'http://localhost:8000');
-    });
-
-    test('keeps ports and deliberate sub-paths, and blank stays blank', () {
-      expect(normalizeServerUrl('http://10.0.2.2:8000'), 'http://10.0.2.2:8000');
-      expect(normalizeServerUrl('https://example.com/finance'), 'https://example.com/finance');
-      expect(normalizeServerUrl('https://example.com/finance/api'), 'https://example.com/finance');
-      expect(normalizeServerUrl('   '), '');
-    });
-  });
-
-  group('StorageService', () {
-    test('an address saved by an older version heals itself on read', () async {
-      resetStorage(prefs: {'finance_tracker_server_url': 'https://aditya-finance-backend.onrender.com/api/'});
-      expect(await StorageService().getServerUrl(), 'https://aditya-finance-backend.onrender.com');
-    });
-
-    test('saving cleans the address; saving blank, or resetting, returns to the default', () async {
-      resetStorage();
-      final storage = StorageService();
-      await storage.setServerUrl('my.server.test/api');
-      expect(await storage.getServerUrl(), 'https://my.server.test');
-
-      await storage.setServerUrl('  ');
-      expect(await storage.getServerUrl(), defaultServerUrl);
-
-      await storage.setServerUrl('https://other.test');
-      await storage.resetServerUrl();
-      expect(await storage.getServerUrl(), defaultServerUrl);
-    });
-  });
-
-  group('a wrong address is reported as one', () {
-    test('a bare "Not Found" from the server becomes a clear address problem', () async {
-      resetStorage(prefs: {'finance_tracker_server_url': 'https://srv.test'});
-      final api = HttpFinanceApi(StorageService(), client: MockClient((_) async => json({'detail': 'Not Found'}, 404)));
-
-      await expectLater(
-        api.signIn('a@b.com', 'secret1'),
-        throwsA(isA<ApiException>()
-            .having((e) => e.addressProblem, 'addressProblem', isTrue)
-            .having((e) => e.message, 'message', allOf(contains('srv.test'), contains('address')))),
-      );
-    });
-
-    test('a non-JSON 404 page (wrong site entirely) is also an address problem', () async {
-      resetStorage(prefs: {'finance_tracker_server_url': 'https://srv.test'});
-      final api = HttpFinanceApi(StorageService(), client: MockClient((_) async => http.Response('<html>404</html>', 404)));
-      await expectLater(api.signIn('a@b.com', 'x'), throwsA(isA<ApiException>().having((e) => e.addressProblem, 'p', isTrue)));
-    });
-
-    test('the server\'s own 404 explanations are NOT mistaken for a wrong address', () async {
-      resetStorage(prefs: {'finance_tracker_server_url': 'https://srv.test'});
-      final api = HttpFinanceApi(
-        StorageService(),
-        client: MockClient((_) async => json({'detail': 'No account found with this email. Please sign up.'}, 404)),
-      );
-      await expectLater(
-        api.signIn('a@b.com', 'x'),
-        throwsA(isA<ApiException>()
-            .having((e) => e.addressProblem, 'p', isFalse)
-            .having((e) => e.message, 'm', 'No account found with this email. Please sign up.')),
-      );
-    });
-
-    test('a stale saved address ending in /api no longer breaks sign-in at all', () async {
-      resetStorage(prefs: {'finance_tracker_server_url': 'https://srv.test/api'});
+    test('sign-in works against a server whose previous saved address was broken', () async {
+      resetStorage(prefs: {'finance_tracker_server_url': 'https://aditya-finance-backend.onrender.com/api'});
       late Uri requested;
       final api = HttpFinanceApi(StorageService(), client: MockClient((req) async {
         requested = req.url;
@@ -109,88 +127,178 @@ void main() {
       }));
 
       await api.signIn('a@b.com', 'secret1');
-      expect(requested.toString(), 'https://srv.test/api/auth/login'); // not /api/api/auth/login
+      expect(requested.toString(), 'https://aditya-finance-backend.onrender.com/api/auth/login');
+    });
+
+    test('a client build pins its own address, still ignoring anything saved', () async {
+      // The compiled-in value comes from --dart-define; here we check the pinned path through builtInServerUrl
+      resetStorage(prefs: {'finance_tracker_server_url': 'https://wrong.test'});
+      final storage = StorageService();
+      expect(await storage.getServerUrl(), storage.builtInServerUrl);
     });
   });
 
-  group('fixing it from the sign-in screen', () {
-    Future<FakeUploads> pumpAuth(WidgetTester tester, FakeFinanceApi api, {Map<String, Object> prefs = const {}}) async {
+  group('developer mode (hidden, off for clients)', () {
+    test('is off by default', () async {
+      resetStorage();
+      expect(await StorageService().isDeveloperMode(), isFalse);
+    });
+
+    test('lets a developer point at a local server, cleaned of stray paths', () async {
+      resetStorage();
+      final storage = StorageService();
+      await storage.setDeveloperMode(true);
+      await storage.setServerUrl('192.168.1.2:8000/api/');
+      expect(await storage.getServerUrl(), 'http://192.168.1.2:8000');
+    });
+
+    test('turning it off forgets the custom address immediately and for good', () async {
+      resetStorage();
+      final storage = StorageService();
+      await storage.setDeveloperMode(true);
+      await storage.setServerUrl('http://192.168.1.2:8000');
+      await storage.setDeveloperMode(false);
+
+      expect(await storage.getServerUrl(), defaultServerUrl);
+      await storage.setDeveloperMode(true); // even if switched on again later
+      expect(await storage.getServerUrl(), defaultServerUrl);
+    });
+
+    test('saving the built-in address in developer mode just clears the override', () async {
+      resetStorage();
+      final storage = StorageService();
+      await storage.setDeveloperMode(true);
+      await storage.setServerUrl(defaultServerUrl);
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.containsKey('finance_tracker_server_url'), isFalse);
+    });
+  });
+
+  group('normalizeServerUrl (developer overrides)', () {
+    test('strips what the app adds itself', () {
+      for (final (input, expected) in [
+        ('https://x.test/api', 'https://x.test'),
+        ('https://x.test/api/', 'https://x.test'),
+        ('https://x.test/api/health', 'https://x.test'),
+        ('https://x.test/notifications', 'https://x.test'),
+        ('https://x.test/sms/bulk', 'https://x.test'),
+        ('  https://x.test/api?token=1#top  ', 'https://x.test'),
+        ('x.test', 'https://x.test'),
+        ('192.168.1.2:8000', 'http://192.168.1.2:8000'),
+        ('localhost:8000/api', 'http://localhost:8000'),
+        ('https://example.com/finance/api', 'https://example.com/finance'),
+        ('   ', ''),
+      ]) {
+        expect(normalizeServerUrl(input), expected, reason: input);
+      }
+    });
+  });
+
+  group('a missing endpoint is explained without asking the user to fix anything', () {
+    test('a bare "Not Found" gives a calm message, flags it, and mentions no settings', () async {
+      resetStorage();
+      final api = HttpFinanceApi(StorageService(), client: MockClient((_) async => json({'detail': 'Not Found'}, 404)));
+
+      await expectLater(
+        api.signIn('a@b.com', 'secret1'),
+        throwsA(isA<ApiException>()
+            .having((e) => e.addressProblem, 'flagged', isTrue)
+            .having((e) => e.message, 'message', allOf(contains('update the app'), isNot(contains('address')), isNot(contains('settings'))))),
+      );
+    });
+
+    test("the server's own 404 explanations are shown as they are", () async {
+      resetStorage();
+      final api = HttpFinanceApi(
+        StorageService(),
+        client: MockClient((_) async => json({'detail': 'No account found with this email. Please sign up.'}, 404)),
+      );
+      await expectLater(
+        api.signIn('a@b.com', 'x'),
+        throwsA(isA<ApiException>().having((e) => e.message, 'm', 'No account found with this email. Please sign up.')),
+      );
+    });
+  });
+
+  group('nothing server-related is visible to a client', () {
+    void phone(WidgetTester tester) {
       tester.view.physicalSize = const Size(1080, 3200);
       tester.view.devicePixelRatio = 2.5;
       addTearDown(tester.view.reset);
-      resetStorage(prefs: prefs);
-      final uploads = FakeUploads(StorageService());
-      await tester.pumpWidget(appHost(buildServices(api: api, uploads: uploads), const AuthScreen()));
-      await tester.pumpAndSettle();
-      return uploads;
     }
 
-    testWidgets('a wrong-address failure offers "Fix address", which opens the settings', (tester) async {
+    testWidgets('the sign-in screen has no connection or address controls, also after an error', (tester) async {
+      phone(tester);
+      resetStorage();
       final api = FakeFinanceApi()
-        ..failNext = const ApiException(ApiErrorKind.server, "Can't find the Finance Tracker service at old.test.", statusCode: 404, addressProblem: true);
-      await pumpAuth(tester, api);
+        ..failNext = const ApiException(ApiErrorKind.server, 'The app could not reach its service. Please update the app.', statusCode: 404, addressProblem: true);
+      await tester.pumpWidget(appHost(buildServices(api: api), const AuthScreen()));
+      await tester.pumpAndSettle();
 
+      Future<void> expectNoServerUi() async {
+        for (final text in ['Connection settings', 'Fix address', 'Server address', 'Test', 'Use default']) {
+          expect(find.text(text), findsNothing, reason: text);
+        }
+        expect(find.byKey(const Key('connection_settings')), findsNothing);
+      }
+
+      await expectNoServerUi();
       await tester.enterText(find.byKey(const Key('email_field')), 'a@b.com');
       await tester.enterText(find.byKey(const Key('password_field')), 'secret1');
       await tester.tap(find.byKey(const Key('auth_submit')));
       await tester.pumpAndSettle();
-
-      expect(find.textContaining("Can't find the Finance Tracker service"), findsOneWidget);
-      await tester.tap(find.text('Fix address'));
-      await tester.pumpAndSettle();
-      expect(find.text('Connection settings'), findsWidgets);
-      expect(find.byKey(const Key('server_address_field')), findsOneWidget);
+      expect(find.textContaining('could not reach its service'), findsOneWidget);
+      await expectNoServerUi();
     });
 
-    testWidgets('other errors do not show the address action', (tester) async {
-      final api = FakeFinanceApi()..failNext = const ApiException(ApiErrorKind.server, 'Incorrect password. Please try again.');
-      await pumpAuth(tester, api);
-      await tester.enterText(find.byKey(const Key('email_field')), 'a@b.com');
-      await tester.enterText(find.byKey(const Key('password_field')), 'x');
-      await tester.tap(find.byKey(const Key('auth_submit')));
+    testWidgets('More shows no server or developer entry for a client', (tester) async {
+      phone(tester);
+      resetStorage(secure: signedInSecure(), prefs: signedInPrefs());
+      final services = buildServices();
+      await services.session.restore();
+      await tester.pumpWidget(appHost(services, MoreScreen(onFixPermissions: () {})));
       await tester.pumpAndSettle();
-      expect(find.text('Fix address'), findsNothing);
+
+      expect(find.byKey(const Key('open_advanced')), findsNothing);
+      expect(find.text('Developer options'), findsNothing);
+      expect(find.text('Advanced'), findsNothing);
+      expect(find.text('Server'), findsNothing);
     });
 
-    testWidgets('the dialog shows the cleaned current address, previews changes, and saves them', (tester) async {
-      await pumpAuth(tester, FakeFinanceApi(), prefs: {'finance_tracker_server_url': 'https://old.test/api'});
-
-      await tester.tap(find.byKey(const Key('connection_settings')));
+    testWidgets('six taps on the account picture do nothing; the seventh unlocks developer options', (tester) async {
+      phone(tester);
+      resetStorage(secure: signedInSecure(), prefs: signedInPrefs());
+      final services = buildServices();
+      await services.session.restore();
+      await tester.pumpWidget(appHost(services, MoreScreen(onFixPermissions: () {})));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextField, 'https://old.test'), findsOneWidget); // healed on read
 
-      await tester.enterText(find.byKey(const Key('server_address_field')), 'new.test/api/');
-      await tester.pump();
-      expect(find.text('Will be saved as https://new.test'), findsOneWidget);
+      for (var i = 0; i < 6; i++) {
+        await tester.tap(find.byKey(const Key('account_avatar')));
+        await tester.pump();
+      }
+      expect(find.byKey(const Key('open_advanced')), findsNothing);
+      expect(await services.storage.isDeveloperMode(), isFalse);
 
-      await tester.tap(find.byKey(const Key('address_save')));
+      await tester.tap(find.byKey(const Key('account_avatar')));
       await tester.pumpAndSettle();
-      expect(await StorageService().getServerUrl(), 'https://new.test');
+      expect(find.text('Developer options unlocked'), findsOneWidget);
+      expect(find.byKey(const Key('open_advanced')), findsOneWidget);
+      expect(await services.storage.isDeveloperMode(), isTrue);
     });
 
-    testWidgets('Test reports whether the address works', (tester) async {
-      final uploads = await pumpAuth(tester, FakeFinanceApi());
-      await tester.tap(find.byKey(const Key('connection_settings')));
+    testWidgets('a single tap on About just shows the app description', (tester) async {
+      phone(tester);
+      resetStorage(secure: signedInSecure(), prefs: signedInPrefs());
+      final services = buildServices();
+      await services.session.restore();
+      await tester.pumpWidget(appHost(services, MoreScreen(onFixPermissions: () {})));
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.byKey(const Key('open_about')), 200, scrollable: find.byType(Scrollable).first);
 
-      await tester.enterText(find.byKey(const Key('server_address_field')), 'https://good.test');
-      await tester.tap(find.byKey(const Key('address_test')));
+      await tester.tap(find.byKey(const Key('open_about')));
       await tester.pumpAndSettle();
-      expect(find.text('Connected. This address works.'), findsOneWidget);
-      expect(uploads.testedUrls.last, 'https://good.test');
-    });
-
-    testWidgets('Use default puts the built-in address back', (tester) async {
-      await pumpAuth(tester, FakeFinanceApi(), prefs: {'finance_tracker_server_url': 'https://wrong.test'});
-      await tester.tap(find.byKey(const Key('connection_settings')));
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const Key('address_default')));
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(TextField, defaultServerUrl), findsOneWidget);
-      await tester.tap(find.byKey(const Key('address_save')));
-      await tester.pumpAndSettle();
-      expect(await StorageService().getServerUrl(), defaultServerUrl);
+      expect(find.textContaining('Captures your bank and UPI payments'), findsOneWidget);
     });
   });
 }

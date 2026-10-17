@@ -40,6 +40,7 @@ String normalizeServerUrl(String raw) {
 class StorageService {
   static const _tokenKey = 'finance_tracker_api_token';
   static const _serverUrlKey = 'finance_tracker_server_url';
+  static const _developerModeKey = 'finance_tracker_developer_mode';
   static const _deviceIdKey = 'finance_tracker_device_id';
   static const _allowedAppsKey = 'finance_tracker_allowed_apps';
   static const _userEmailKey = 'finance_tracker_user_email';
@@ -141,26 +142,48 @@ class StorageService {
     await _secureStorage.write(key: _tokenKey, value: token.trim());
   }
 
-  /// Get configured backend URL (e.g. Tailscale MagicDNS, LAN IP, or Cloudflare Tunnel)
+  /// The built-in backend: the address baked into this build, else the production server.
+  String get builtInServerUrl => _builtInServerUrl.isNotEmpty ? normalizeServerUrl(_builtInServerUrl) : defaultServerUrl;
+
+  /// Hidden support / local-testing switch (unlocked from More -> About). Off for every client.
+  Future<bool> isDeveloperMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_developerModeKey) ?? false;
+  }
+
+  /// Turning it off also forgets any custom address, so nobody is left on a stale one.
+  Future<void> setDeveloperMode(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (enabled) {
+      await prefs.setBool(_developerModeKey, true);
+    } else {
+      await prefs.remove(_developerModeKey);
+      await prefs.remove(_serverUrlKey);
+    }
+  }
+
+  /// The server the app talks to.
+  ///
+  /// Always the built-in address, so nothing a user typed or an older version saved can break sign-in
+  /// again (a saved ".../api" once turned every request into /api/api/... and "Not Found"). A custom
+  /// address is honoured only in developer mode. Any leftover saved address is deleted here, once.
   Future<String> getServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    // Cleaned on every read, so an address saved by an older version heals itself
-    final saved = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
-    if (saved.isNotEmpty) return saved;
-    return _builtInServerUrl.isNotEmpty ? normalizeServerUrl(_builtInServerUrl) : defaultServerUrl;
+    final developer = prefs.getBool(_developerModeKey) ?? false;
+    if (!developer) {
+      if (prefs.containsKey(_serverUrlKey)) await prefs.remove(_serverUrlKey);
+      return builtInServerUrl;
+    }
+    final custom = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
+    return custom.isNotEmpty ? custom : builtInServerUrl;
   }
 
-  /// Forget a custom address and use the built-in one again.
-  Future<void> resetServerUrl() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_serverUrlKey);
-  }
-
-  /// Save configured backend URL
+  /// Save a custom backend URL (developer mode only; ignored otherwise).
   Future<void> setServerUrl(String url) async {
     final prefs = await SharedPreferences.getInstance();
+    if (!(prefs.getBool(_developerModeKey) ?? false)) return;
     final cleanUrl = normalizeServerUrl(url);
-    if (cleanUrl.isEmpty) {
+    if (cleanUrl.isEmpty || cleanUrl == builtInServerUrl) {
       await prefs.remove(_serverUrlKey);
     } else {
       await prefs.setString(_serverUrlKey, cleanUrl);

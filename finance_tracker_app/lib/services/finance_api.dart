@@ -105,9 +105,9 @@ class HttpFinanceApi implements FinanceApi {
     // Our own endpoints always explain a 404 ("No account found..."). A bare "Not Found", or a page that
     // is not JSON at all, means the path does not exist on that server: the address is wrong.
     if (response.statusCode == 404 && (detail == null || detail == 'Not Found')) {
-      throw ApiException(
+      throw const ApiException(
         ApiErrorKind.server,
-        "Can't find the Finance Tracker service at ${Uri.parse(base).host}. The server address saved on this phone looks wrong.",
+        'The app could not reach its service. Please update the app, or contact support if this keeps happening.',
         statusCode: 404,
         addressProblem: true,
       );

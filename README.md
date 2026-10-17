@@ -63,7 +63,9 @@ No token is baked in any more. On first open the app walks the client through:
 2. **Permissions**: the SMS and notification dialogs appear immediately; **Notification access** and **battery** open the matching system screen.
 3. **"Allow restricted settings"**: Android 13+ blocks SMS and notification access for apps installed from a file, and no app can switch that off for itself. If a permission is blocked, the app shows a short walkthrough with an **Open App info** button (App info, then the three-dot menu, then *Allow restricted settings*) and asks again automatically when the client comes back. The menu entry only appears after the app has tried once, which the first-run prompts do.
 
-Release builds are signed with the debug key; create a real keystore before distributing widely or publishing. The server address can be changed under **More -> Advanced** (support use only).
+Release builds are signed with the debug key; create a real keystore before distributing widely or publishing.
+
+**The server address is not a user setting.** The app always uses the address built into it (the Render backend by default, or `SERVER_URL` if you baked one in). Anything an older version saved on the phone is ignored and deleted on first launch, so a bad saved address can never break sign-in again. For local testing, tap the account picture on **More** seven times to unlock *Developer options*, which allow a custom address; turning developer mode off forgets it.
 
 ## Run
 

@@ -63,6 +63,13 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
     setState(() => _saved = true);
   }
 
+  Future<void> _leaveDeveloperMode() async {
+    await _services!.storage.setDeveloperMode(false);
+    if (!mounted) return;
+    Navigator.of(context).pop();
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Developer mode off. Using the default server.')));
+  }
+
   Future<void> _testConnection() async {
     setState(() {
       _busyConnection = true;
@@ -120,7 +127,7 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
           const InfoBanner(
-            message: 'You normally never need to change these. Only edit them if support asks you to.',
+            message: 'Developer options. Clients never see this screen. A custom server address only applies while developer mode is on.',
             tone: Tone.warn,
             icon: Icons.warning_amber_outlined,
           ),
@@ -173,6 +180,13 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton.icon(
+            key: const Key('leave_developer_mode'),
+            onPressed: _leaveDeveloperMode,
+            icon: const Icon(Icons.lock_outline),
+            label: const Text('Turn off developer mode (use the default server)'),
           ),
           const SizedBox(height: 16),
           SectionCard(

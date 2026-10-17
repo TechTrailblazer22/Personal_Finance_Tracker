@@ -128,7 +128,6 @@ void main() {
         ('open_bills', 'Bills'),
         ('open_subscriptions', 'Subscriptions'),
         ('open_apps', 'Payment apps'),
-        ('open_advanced', 'Advanced'),
       ]) {
         final (services, _) = await pumpMore(tester, api: api);
         await tester.scrollUntilVisible(find.byKey(Key(key)), 200, scrollable: find.byType(Scrollable).first);
@@ -340,12 +339,13 @@ void main() {
 
     testWidgets('warns it is for support and shows the current server', (tester) async {
       await pumpAdvanced(tester);
-      expect(find.textContaining('support asks you to'), findsOneWidget);
+      expect(find.textContaining('Developer options'), findsWidgets);
       expect(find.text('https://aditya-finance-backend.onrender.com'), findsOneWidget);
     });
 
-    testWidgets('saving persists the addresses', (tester) async {
+    testWidgets('saving persists the addresses (developer mode)', (tester) async {
       await pumpAdvanced(tester);
+      await StorageService().setDeveloperMode(true);
       await tester.enterText(find.byKey(const Key('server_field')), 'https://example.test/');
       await tester.enterText(find.byKey(const Key('dashboard_field')), 'https://web.example.test');
       await tester.tap(find.byKey(const Key('save_advanced')));

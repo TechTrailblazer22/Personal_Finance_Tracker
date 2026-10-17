@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../services/app_services.dart';
 import '../services/finance_api.dart';
 import '../ui/widgets.dart';
-import 'server_address_dialog.dart';
 
 /// Sign in or create an account. The same email + password works on the website.
 class AuthScreen extends StatefulWidget {
@@ -27,7 +26,6 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _busy = false;
   bool _submitted = false;
   String? _error;
-  bool _addressProblem = false;
 
   @override
   void dispose() {
@@ -53,7 +51,6 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _submitted = true;
       _error = null;
-      _addressProblem = false;
     });
     if (!_valid || _busy) return;
 
@@ -67,12 +64,7 @@ class _AuthScreenState extends State<AuthScreen> {
       }
       // StartupGate reacts to the new session; nothing to navigate here
     } on ApiException catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.message;
-          _addressProblem = e.addressProblem;
-        });
-      }
+      if (mounted) setState(() => _error = e.message);
     } catch (_) {
       if (mounted) setState(() => _error = 'Something went wrong. Please try again.');
     } finally {
@@ -183,8 +175,6 @@ class _AuthScreenState extends State<AuthScreen> {
                           message: _error!,
                           tone: Tone.bad,
                           icon: Icons.error_outline,
-                          actionLabel: _addressProblem ? 'Fix address' : null,
-                          onAction: _addressProblem ? () => showServerAddressDialog(context) : null,
                         ),
                       ),
                     ],
@@ -196,17 +186,8 @@ class _AuthScreenState extends State<AuthScreen> {
                           ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.5))
                           : Text(_registering ? 'Create account' : 'Sign in'),
                     ),
-                    const SizedBox(height: 8),
-                    Center(
-                      child: TextButton.icon(
-                        key: const Key('connection_settings'),
-                        onPressed: () => showServerAddressDialog(context),
-                        icon: const Icon(Icons.settings_ethernet, size: 18),
-                        label: const Text('Connection settings'),
-                      ),
-                    ),
                     if (!_registering) ...[
-                      const SizedBox(height: 12),
+                      const SizedBox(height: 20),
                       const InfoBanner(
                         key: Key('google_hint'),
                         message: 'Signed up on the website with Google or Microsoft? Open the website, go to your '

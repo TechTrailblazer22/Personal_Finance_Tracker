@@ -23,6 +23,8 @@ class MoreScreen extends StatefulWidget {
 class _MoreScreenState extends State<MoreScreen> {
   late Future<bool> _permissionsOk;
   AppServices? _services;
+  bool _developer = false;
+  int _aboutTaps = 0;
 
   @override
   void didChangeDependencies() {
@@ -31,6 +33,9 @@ class _MoreScreenState extends State<MoreScreen> {
       _services = ServicesScope.of(context);
       _permissionsOk = _checkPermissions();
       _services!.dataVersion.addListener(_refreshPermissions);
+      _services!.storage.isDeveloperMode().then((on) {
+        if (mounted) setState(() => _developer = on);
+      });
     }
   }
 
@@ -109,6 +114,27 @@ class _MoreScreenState extends State<MoreScreen> {
     }
   }
 
+  void _about() => showAboutDialog(
+        context: context,
+        applicationName: 'Finance Tracker',
+        children: const [
+          Text('Captures your bank and UPI payments from SMS and notifications and shows where your money goes. '
+              'Message text is screened on your phone; only payment messages are sent to your account.'),
+        ],
+      );
+
+  /// Seven quick taps on the account picture unlock developer options. Clients never discover this.
+  /// (A dialog would swallow the later taps with its backdrop, so the target must not open anything.)
+  Future<void> _avatarTapped() async {
+    if (_developer) return;
+    if (++_aboutTaps < 7) return;
+    _aboutTaps = 0;
+    await _services!.storage.setDeveloperMode(true);
+    if (!mounted) return;
+    setState(() => _developer = true);
+    _toast('Developer options unlocked');
+  }
+
   Future<void> _openDashboard() async {
     final url = Uri.tryParse(await _services!.storage.getDashboardUrl());
     if (url != null && url.hasScheme) await _services!.openUrl(url);
@@ -137,7 +163,11 @@ class _MoreScreenState extends State<MoreScreen> {
           SectionCard(
             child: Row(
               children: [
-                CircleAvatar(radius: 24, child: Text(initial, style: const TextStyle(fontWeight: FontWeight.w800))),
+                GestureDetector(
+                  key: const Key('account_avatar'),
+                  onTap: _avatarTapped,
+                  child: CircleAvatar(radius: 24, child: Text(initial, style: const TextStyle(fontWeight: FontWeight.w800))),
+                ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -204,18 +234,12 @@ class _MoreScreenState extends State<MoreScreen> {
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
             child: Column(
               children: [
-                tile(Icons.tune, 'Advanced', subtitle: 'Server, test tools', onTap: () => _push(const AdvancedScreen()), key: const Key('open_advanced')),
+                if (_developer)
+                  tile(Icons.tune, 'Developer options', subtitle: 'Server, test tools', onTap: () => _push(const AdvancedScreen()), key: const Key('open_advanced')),
                 tile(
                   Icons.info_outline,
                   'About',
-                  onTap: () => showAboutDialog(
-                    context: context,
-                    applicationName: 'Finance Tracker',
-                    children: const [
-                      Text('Captures your bank and UPI payments from SMS and notifications and shows where your money goes. '
-                          'Message text is screened on your phone; only payment messages are sent to your account.'),
-                    ],
-                  ),
+                  onTap: _about,
                   key: const Key('open_about'),
                 ),
               ],
