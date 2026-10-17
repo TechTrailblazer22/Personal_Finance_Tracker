@@ -16,8 +16,6 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   const [typeFilter, setTypeFilter] = useState('All');
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [sourceFilter, setSourceFilter] = useState('All');
-  const [timeRange, setTimeRange] = useState('all');
-  const [periodSummary, setPeriodSummary] = useState(null);
   const [updatingId, setUpdatingId] = useState(null);
   const [showImportModal, setShowImportModal] = useState(false);
 
@@ -34,11 +32,9 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         type: typeFilter,
         category: categoryFilter,
         source: sourceFilter,
-        time_range: timeRange,
-        limit: 1000,
+        limit: 200,
       });
       setTransactions(data.items || []);
-      setPeriodSummary(data.period_summary || null);
     } catch (err) {
       if (!silent) {
         const msg = String(err?.message || '');
@@ -47,6 +43,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         }
       }
     } finally {
+
       if (!silent) setLoading(false);
     }
   };
@@ -58,7 +55,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
       loadTransactions(true);
     }, 5000);
     return () => clearInterval(interval);
-  }, [typeFilter, categoryFilter, sourceFilter, timeRange, refreshKey]);
+  }, [typeFilter, categoryFilter, sourceFilter, refreshKey]);
 
   // Debounced search
   useEffect(() => {
@@ -129,71 +126,6 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
 
   return (
     <div className="page-container page-transition-wrapper">
-      {/* Time Window Selector Pills & Stats Banner */}
-      <div className="panel" style={{ padding: '14px 20px', marginBottom: '16px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '5px', marginRight: '4px' }}>
-              <Calendar size={14} /> Period:
-            </span>
-            {[
-              { id: 'all', label: 'All Time' },
-              { id: '1w', label: '1 Week' },
-              { id: '1m', label: '1 Month' },
-              { id: '3m', label: '3 Months' },
-              { id: '6m', label: '6 Months' },
-              { id: '1y', label: '1 Year' },
-            ].map(pill => (
-              <button
-                key={pill.id}
-                onClick={() => setTimeRange(pill.id)}
-                style={{
-                  padding: '5px 13px',
-                  borderRadius: '20px',
-                  border: '1px solid',
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  transition: 'all 0.2s ease',
-                  borderColor: timeRange === pill.id ? 'var(--primary)' : 'var(--border-subtle)',
-                  background: timeRange === pill.id ? 'var(--primary-bg)' : 'transparent',
-                  color: timeRange === pill.id ? 'var(--primary-light)' : 'var(--text-secondary)',
-                  boxShadow: timeRange === pill.id ? '0 0 10px var(--primary-glow)' : 'none',
-                }}
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Period Summary Stats */}
-          {periodSummary && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', background: 'rgba(255,255,255,0.03)', padding: '5px 14px', borderRadius: '12px', border: '1px solid var(--border-subtle)' }}>
-              <div>
-                <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Spent</span>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--rose-light)' }}>
-                  ₹{(periodSummary.total_spent || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                </div>
-              </div>
-              <div style={{ width: '1px', height: '20px', background: 'var(--border-subtle)' }} />
-              <div>
-                <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Inflow</span>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: 'var(--emerald-light)' }}>
-                  ₹{(periodSummary.total_inflow || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                </div>
-              </div>
-              <div style={{ width: '1px', height: '20px', background: 'var(--border-subtle)' }} />
-              <div>
-                <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Net</span>
-                <div style={{ fontSize: '0.88rem', fontWeight: 700, color: (periodSummary.net_balance >= 0 ? 'var(--emerald-light)' : 'var(--rose-light)') }}>
-                  {(periodSummary.net_balance >= 0 ? '+' : '')}₹{(periodSummary.net_balance || 0).toLocaleString('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
       {/* Filters Bar */}
       <div className="panel" style={{ padding: '18px 22px', marginBottom: '20px' }}>
         <div className="filter-bar">

@@ -155,9 +155,6 @@ export const api = {
     if (params.source && params.source !== 'All') searchParams.set('source', params.source);
     if (params.month && params.month !== 'All') searchParams.set('month', params.month);
     if (params.week && params.week !== 'All') searchParams.set('week', params.week);
-    if (params.time_range && params.time_range !== 'all') searchParams.set('time_range', params.time_range);
-    if (params.start_date) searchParams.set('start_date', params.start_date);
-    if (params.end_date) searchParams.set('end_date', params.end_date);
     if (params.limit) searchParams.set('limit', params.limit);
     if (params.offset) searchParams.set('offset', params.offset);
 

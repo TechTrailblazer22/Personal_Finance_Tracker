@@ -15,8 +15,7 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
   bool _isLoading = false;
   String _statusText = '';
-  String _selectedPeriod = 'all';
-  int _customMonths = 3;
+  int _scanLimit = 1000;
   final TextEditingController _userIdController = TextEditingController(text: 'default_user');
 
   // Results
@@ -27,40 +26,6 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
   void dispose() {
     _userIdController.dispose();
     super.dispose();
-  }
-
-  int _calculateSinceEpochMs() {
-    final now = DateTime.now();
-    switch (_selectedPeriod) {
-      case '1w':
-        return now.subtract(const Duration(days: 7)).millisecondsSinceEpoch;
-      case '1m':
-        return now.subtract(const Duration(days: 30)).millisecondsSinceEpoch;
-      case '3m':
-        return now.subtract(const Duration(days: 90)).millisecondsSinceEpoch;
-      case '6m':
-        return now.subtract(const Duration(days: 180)).millisecondsSinceEpoch;
-      case '1y':
-        return now.subtract(const Duration(days: 365)).millisecondsSinceEpoch;
-      case 'custom':
-        return now.subtract(Duration(days: _customMonths * 30)).millisecondsSinceEpoch;
-      case 'all':
-      default:
-        return 0; // All time
-    }
-  }
-
-  String _getPeriodLabel() {
-    switch (_selectedPeriod) {
-      case '1w': return 'Past 1 Week';
-      case '1m': return 'Past 1 Month';
-      case '3m': return 'Past 3 Months';
-      case '6m': return 'Past 6 Months';
-      case '1y': return 'Past 1 Year';
-      case 'custom': return 'Past $_customMonths Months';
-      case 'all': return 'All Time';
-      default: return 'Selected Period';
-    }
   }
 
   Future<void> _startSmsImport() async {
@@ -82,37 +47,27 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
         }
       }
 
-      // 2. Query SMS messages via native ContentResolver by Date Range
-      final sinceMs = _calculateSinceEpochMs();
-      setState(() => _statusText = 'Scanning SMS inbox for ${_getPeriodLabel()}...');
+      // 2. Query SMS messages via native ContentResolver
+      setState(() => _statusText = 'Scanning SMS inbox (up to $_scanLimit messages)...');
       final List<dynamic>? rawMessages = await _smsChannel.invokeMethod<List<dynamic>>(
         'getSmsMessages',
-        {
-          'since_ms': sinceMs,
-          'limit': 15000,
-        },
+        {'limit': _scanLimit},
       );
 
       if (rawMessages == null || rawMessages.isEmpty) {
-        throw Exception('No SMS messages found on this device in the ${_getPeriodLabel()} period.');
+        throw Exception('No SMS messages found on this device.');
       }
 
       setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
 
-      // 3. Format & pre-filter for financial SMS (broad and inclusive so no real bank alert is lost)
-      final financialPattern = RegExp(
-        r'(?:\u20b9|rs\.?|inr|paid|payment|debited|spent|spend|credited|received|transferred|transfer|upi|a\/c|account|bal|bank|statement|sent|withdrawn|withdrawal|using|used|card|wallet|order|refund|cashback|emi|salary|txn|transaction|auto[- ]?debit)',
-        caseSensitive: false,
-      );
-
-      // Obvious spam / scam patterns (without real financial movement)
-      final pureAdPattern = RegExp(
-        r"(?:scratch\s*reward|win\s*up\s*to|you\s*have\s*won|you've\s*won|spin\s*and\s*win|lucky\s*draw|tap\s*to\s*claim|apply\s*for\s*(?:instant|personal)?\s*loan|requested\s*money|has\s*requested)",
-        caseSensitive: false,
-      );
-
+      // 3. Format & pre-filter for financial SMS (excluding promotional scratch cards, card limit ads, loan spam, and payment requests)
       final movementPattern = RegExp(
-        r'\b(?:debited|credited|transferred|transfer|paid|payment|spent|withdrawn|recharged|deposited|deducted|received|sent|purchase|purchased|using|used|order|refund|cashback|emi)\b',
+        r'\b(?:debited|credited|transferred|paid|spent|withdrawn|recharged|deposited|deducted|auto[- ]?debit)\b',
+        caseSensitive: false,
+      );
+
+      final promoPattern = RegExp(
+        r"(?:scratch\s*card|scratch\s*reward|refer\s*and\s*earn|win\s*up\s*to|you\s*have\s*won|you've\s*won|congrats|pre[- ]?approved|instant\s*loan|personal\s*loan|requested\s*money|has\s*requested|reminder\s*:\s*your\s*bill|card\s*with\s*(?:up\s*to|upto|limit)|credit\s*limit|card\s*limit|is\s*available|are\s*available|eligible\s*for|activate\s*your\s*card|avail\s*up\s*to)",
         caseSensitive: false,
       );
 
@@ -122,22 +77,18 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           final sender = item['sender']?.toString() ?? '';
           final body = item['body']?.toString() ?? '';
           final date = item['date'] is int ? item['date'] as int : DateTime.now().millisecondsSinceEpoch;
-          final smsId = item['sms_id'] ?? 0;
-          final threadId = item['thread_id'] ?? 0;
 
           final trimmed = body.trim();
-          if (trimmed.isNotEmpty && financialPattern.hasMatch(trimmed)) {
-            final isPureAd = pureAdPattern.hasMatch(trimmed);
+          if (trimmed.isNotEmpty) {
             final hasMovement = movementPattern.hasMatch(trimmed);
+            final isPromo = promoPattern.hasMatch(trimmed);
 
-            // Keep all financial messages; only drop obvious lottery/scam spam if it has zero movement
-            if (!isPureAd || hasMovement) {
+            // Mandatory requirement: Must have a clear movement verb and must NOT be a pure promo/card offer
+            if (hasMovement && !isPromo) {
               financialMessages.add({
                 'sender': sender,
                 'body': body,
                 'received_at': date,
-                'sms_id': smsId,
-                'thread_id': threadId,
               });
             }
           }
@@ -319,59 +270,23 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Time Window Selector
-            DropdownButtonFormField<String>(
-              initialValue: _selectedPeriod,
+            // Scan Depth Limit
+            DropdownButtonFormField<int>(
+              initialValue: _scanLimit,
               decoration: InputDecoration(
-                labelText: 'Scan Time Window',
-                prefixIcon: const Icon(Icons.date_range),
+                labelText: 'Messages Scan Depth',
+                prefixIcon: const Icon(Icons.filter_list),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               ),
               items: const [
-                DropdownMenuItem(value: '1w', child: Text('Past 1 Week (last 7 days)')),
-                DropdownMenuItem(value: '1m', child: Text('Past 1 Month (last 30 days)')),
-                DropdownMenuItem(value: '3m', child: Text('Past 3 Months (last 90 days)')),
-                DropdownMenuItem(value: '6m', child: Text('Past 6 Months (last 180 days)')),
-                DropdownMenuItem(value: '1y', child: Text('Past 1 Year (last 365 days)')),
-                DropdownMenuItem(value: 'custom', child: Text('Custom Period (N Months)...')),
-                DropdownMenuItem(value: 'all', child: Text('All Time (Entire Inbox)')),
+                DropdownMenuItem(value: 300, child: Text('Last 300 SMS (~1-2 months)')),
+                DropdownMenuItem(value: 1000, child: Text('Last 1,000 SMS (~3-6 months)')),
+                DropdownMenuItem(value: 3000, child: Text('Last 3,000 SMS (~1-2 years)')),
               ],
               onChanged: (val) {
-                if (val != null) setState(() => _selectedPeriod = val);
+                if (val != null) setState(() => _scanLimit = val);
               },
             ),
-
-            if (_selectedPeriod == 'custom') ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceVariant.withAlpha(50),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: theme.colorScheme.outlineVariant),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text('Scan Depth:', style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
-                        Text('$_customMonths months (${_customMonths * 30} days)', style: TextStyle(color: theme.colorScheme.primary, fontWeight: FontWeight.bold)),
-                      ],
-                    ),
-                    Slider(
-                      value: _customMonths.toDouble(),
-                      min: 1,
-                      max: 24,
-                      divisions: 23,
-                      label: '$_customMonths months',
-                      onChanged: (val) => setState(() => _customMonths = val.round()),
-                    ),
-                  ],
-                ),
-              ),
-            ],
             const SizedBox(height: 24),
 
             // Action Button

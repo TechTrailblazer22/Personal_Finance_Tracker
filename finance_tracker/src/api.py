@@ -864,44 +864,19 @@ def api_get_transactions(
     source: Optional[str] = Query(None, description="Filter by source (email, notification, both, all)"),
     month: Optional[str] = Query(None, description="Filter by month key YYYY-MM"),
     week: Optional[str] = Query(None, description="Filter by week key YYYY-Wxx"),
-    time_range: Optional[str] = Query(None, description="Time range: 1w, 1m, 3m, 6m, 1y, all"),
-    start_date: Optional[str] = Query(None, description="Filter start date YYYY-MM-DD"),
-    end_date: Optional[str] = Query(None, description="Filter end date YYYY-MM-DD"),
-    limit: int = Query(500, ge=1, le=5000),
+    limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Query transactions with comprehensive filtering, sorting, and user data isolation."""
     user_id = current_user.get("sub", "default_user")
-    user_email = current_user.get("email", "")
-    allowed_users = {user_id, "default_user"}
-    if user_email:
-        allowed_users.add(user_email)
     stmt = (
         select(Transaction)
-        .where(Transaction.user_id.in_(list(allowed_users)))
+        .where(Transaction.user_id.in_([user_id, "default_user"]))
         .order_by(Transaction.date.desc(), Transaction.id.desc())
     )
     records = list(session.scalars(stmt).all())
-
-    # Calculate cutoff for time_range
-    start_cutoff = None
-    if time_range:
-        tr = time_range.strip().lower()
-        now_dt = datetime.now(timezone.utc)
-        if tr == "1w":
-            start_cutoff = (now_dt - timedelta(days=7)).strftime("%Y-%m-%d")
-        elif tr == "1m":
-            start_cutoff = (now_dt - timedelta(days=30)).strftime("%Y-%m-%d")
-        elif tr == "3m":
-            start_cutoff = (now_dt - timedelta(days=90)).strftime("%Y-%m-%d")
-        elif tr == "6m":
-            start_cutoff = (now_dt - timedelta(days=180)).strftime("%Y-%m-%d")
-        elif tr == "1y":
-            start_cutoff = (now_dt - timedelta(days=365)).strftime("%Y-%m-%d")
-    elif start_date:
-        start_cutoff = start_date.strip()
 
     items = []
     for r in records:
@@ -929,12 +904,6 @@ def api_get_transactions(
             "upi_ref": r.upi_ref or "----",
             "confidence": r.confidence or "high",
         }
-
-        # Date range filtering
-        if start_cutoff and item["date"] < start_cutoff:
-            continue
-        if end_date and item["date"] > end_date.strip():
-            continue
 
         # Apply search and filters
         if q:
@@ -977,23 +946,12 @@ def api_get_transactions(
     total = len(items)
     paged_items = items[offset : offset + limit]
 
-    # Calculate period summary stats
-    total_spent = sum(item["amount"] for item in items if item["type"] == "debit")
-    total_inflow = sum(item["amount"] for item in items if item["type"] == "credit")
-    net_balance = total_inflow - total_spent
-
     return {
         "total": total,
         "offset": offset,
         "limit": limit,
         "items": paged_items,
         "categories": VALID_CATEGORIES,
-        "period_summary": {
-            "total_spent": round(total_spent, 2),
-            "total_inflow": round(total_inflow, 2),
-            "net_balance": round(net_balance, 2),
-            "count": total,
-        },
     }
 
 
@@ -1444,8 +1402,6 @@ class SmsMessageItem(BaseModel):
     sender: Optional[str] = Field(default="")
     body: Optional[str] = Field(default="")
     received_at: Optional[Union[int, float, str]] = Field(default=0)
-    sms_id: Optional[Union[int, str]] = Field(default=None)
-    thread_id: Optional[Union[int, str]] = Field(default=None)
 
 
 class SmsBulkPayload(BaseModel):
@@ -1492,13 +1448,8 @@ def api_sms_bulk_import(
             sender = (msg.sender or "").strip()
 
             # Smart classification: filters cashback ads, scratch cards, loan spam,
-            # disambiguates phone numbers, and accurately extracts transaction dates
-            classification = sms_verifier.classify_sms(
-                text=body,
-                sender=sender,
-                received_at=msg.received_at,
-                use_llm=True,
-            )
+            # and disambiguates phone numbers from payment amounts and UPI refs
+            classification = sms_verifier.classify_sms(text=body, sender=sender, use_llm=True)
             if not classification.accepted or not classification.amount or classification.amount <= 0:
                 ignored += 1
                 continue
@@ -1512,11 +1463,7 @@ def api_sms_bulk_import(
 
             # Parse transaction date: prioritize actual date embedded in SMS body text
             # falling back to device received_at timestamp or current time
-            date_str = (
-                classification.date
-                or sms_verifier.extract_date_from_body(body, fallback_ts=msg.received_at)
-                or datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            )
+            date_str = classification.date or sms_verifier.extract_date_from_body(body, fallback_ts=msg.received_at)
 
             # Categorize
             try:
@@ -1524,42 +1471,21 @@ def api_sms_bulk_import(
             except Exception:
                 category = "Other"
 
-            # Deduplication hash:
-            # Differentiates multiple genuine transactions on the same day via UPI ref, exact timestamp, or SMS ID
-            unique_ref = ""
-            if upi_ref and upi_ref not in ("SMS", sender, "----"):
-                unique_ref = upi_ref
-            elif msg.sms_id:
-                unique_ref = str(msg.sms_id)
-            elif msg.received_at:
-                try:
-                    unique_ref = str(int(float(msg.received_at)))
-                except Exception:
-                    unique_ref = str(msg.received_at)
-
-            dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|{unique_ref}|sms"
+            # Deduplication hash
+            dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
             dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
 
-            # 1. In-batch duplicate check (only blocks identical messages with the exact same unique_ref)
+            # 1. In-batch duplicate check
             if dedup_h in seen_hashes:
                 duplicates += 1
                 continue
             seen_hashes.add(dedup_h)
 
-            # 2. Database duplicate check by unique hash
+            # 2. Database duplicate check
             exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
             if exists:
                 duplicates += 1
                 continue
-
-            # Fallback: if this message has no unique_ref, check legacy hash to avoid duplicates
-            if not unique_ref:
-                legacy_dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
-                legacy_dedup_h = hashlib.sha256(legacy_dedup_raw.encode("utf-8")).hexdigest()
-                exists_legacy = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == legacy_dedup_h))
-                if exists_legacy:
-                    duplicates += 1
-                    continue
 
             txn = Transaction(
                 user_id=user_id,
