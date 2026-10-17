@@ -23,7 +23,7 @@ import urllib.parse
 from typing import Any, AsyncGenerator, Optional, Union
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from sqlalchemy import String, cast, delete, func, or_, select, update
@@ -131,6 +131,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def never_cache_api_responses(request: Request, call_next: Any) -> Response:
+    """Finance data changes whenever a phone imports; browsers and proxies must always refetch it."""
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
 
 
 # ------------------------------------------------------------------------------

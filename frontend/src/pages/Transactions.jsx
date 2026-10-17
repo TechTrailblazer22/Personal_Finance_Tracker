@@ -5,6 +5,7 @@ import EmptyState from '../components/EmptyState';
 import { SkeletonTable } from '../components/Skeleton';
 import StatementUploadModal from '../components/StatementUploadModal';
 import PeriodSummary from '../components/PeriodSummary';
+import { createLatestGate } from '../utils/latestRequest';
 import { api } from '../api';
 
 // Last 24 calendar months, newest first, as { value: 'YYYY-MM', label: 'September 2026' }
@@ -31,6 +32,8 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   const [periodSummary, setPeriodSummary] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
   const monthOptions = React.useMemo(() => recentMonthOptions(), []);
+  // Only the newest request may update the screen (slow old responses must not overwrite newer ones)
+  const requestGate = React.useRef(createLatestGate());
   const [updatingId, setUpdatingId] = useState(null);
   const [removingId, setRemovingId] = useState(null);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -41,6 +44,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   };
 
   const loadTransactions = async (silent = false) => {
+    const requestId = requestGate.current.begin();
     try {
       if (!silent) setLoading(true);
       const data = await api.getTransactions({
@@ -51,20 +55,20 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         month: monthFilter,
         limit: 200,
       });
+      if (!requestGate.current.isLatest(requestId)) return; // a newer filter/refresh superseded this response
       setTransactions(data.items || []);
       setPeriodSummary(data.period_summary || null);
       setTotalCount(data.total ?? (data.items || []).length);
       if (data.categories?.length) setCategories(data.categories);
     } catch (err) {
-      if (!silent) {
+      if (!silent && requestGate.current.isLatest(requestId)) {
         const msg = String(err?.message || '');
         if (!msg.includes('expired') && !msg.includes('401') && !msg.includes('Invalid authentication token')) {
           onShowToast?.(`Error loading transactions: ${msg}`, 'error');
         }
       }
     } finally {
-
-      if (!silent) setLoading(false);
+      if (requestGate.current.isLatest(requestId)) setLoading(false);
     }
   };
 

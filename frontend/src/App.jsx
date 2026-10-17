@@ -95,9 +95,12 @@ function DashboardContent() {
 
         setSystemStats((prev) => {
           if (prev) {
-            if (currentCount > prev.transactions) {
-              const diff = currentCount - prev.transactions;
-              showToast(`⚡ ${diff > 1 ? `${diff} new transactions` : 'New transaction'} captured from phone in real-time!`, 'success');
+            if (currentCount !== prev.transactions) {
+              // Any change (imports, removals, clears) refreshes the open page; only additions get a toast
+              if (currentCount > prev.transactions) {
+                const diff = currentCount - prev.transactions;
+                showToast(`⚡ ${diff > 1 ? `${diff} new transactions` : 'New transaction'} captured from phone in real-time!`, 'success');
+              }
               setRefreshKey((k) => k + 1);
             }
           } else {

@@ -123,3 +123,41 @@ class TestAppImportWindowSummary(IsolationTestCase):
     def test_empty_window_is_all_zero(self):
         s = self._import([self._sms("Hello, see you tomorrow", 2026, 9, 5)])["summary"]
         self.assertEqual((s["total_credit"], s["total_debit"], s["net"], s["count"]), (0.0, 0.0, 0.0, 0))
+
+
+class TestFreshnessHeaders(IsolationTestCase):
+    def test_api_responses_are_never_cacheable(self):
+        for path in ("/api/transactions", "/api/health", "/api/analytics/overview"):
+            res = self.client.get(path, headers=_bearer(USER_A))
+            self.assertEqual(res.headers.get("cache-control"), "no-store", path)
+
+
+class TestImportThenSwitchMonth(IsolationTestCase):
+    """October is imported first, then September: each month's view must show only its own rows."""
+
+    HEADERS = {"Authorization": "Bearer iso_test_token"}
+
+    def _import(self, body, y, m, d):
+        res = self.client.post(
+            "/api/sms/bulk",
+            json={"messages": [{"sender": "VM-HDFCBK-S", "body": body, "received_at": ist_ms(y, m, d)}], "user_id": "default_user"},
+            headers=self.HEADERS,
+        )
+        self.assertEqual(res.json()["imported"], 1)
+
+    def test_each_month_shows_only_its_rows_and_totals(self):
+        self._import("Rs 100.00 debited from A/c XX1234 to Oct Shop. UPI Ref 412345678901. Avl Bal Rs 9,000.", 2026, 10, 5)
+        token = create_access_token({"sub": "default_user", "email": "o@example.com"})
+        h = {"Authorization": f"Bearer {token}"}
+        october = self.client.get("/api/transactions?month=2026-10", headers=h).json()
+        self.assertEqual([i["merchant"] for i in october["items"]], ["Oct Shop"])
+
+        self._import("Rs 250.00 debited from A/c XX1234 to Sep Shop. UPI Ref 412345678902. Avl Bal Rs 8,750.", 2026, 9, 5)
+        september = self.client.get("/api/transactions?month=2026-09", headers=h).json()
+        self.assertEqual([i["merchant"] for i in september["items"]], ["Sep Shop"])
+        self.assertEqual(september["period_summary"]["total_debit"], 250.0)
+
+        again_october = self.client.get("/api/transactions?month=2026-10", headers=h).json()
+        self.assertEqual(again_october["period_summary"]["total_debit"], 100.0)
+        everything = self.client.get("/api/transactions", headers=h).json()
+        self.assertEqual(everything["total"], 2)
