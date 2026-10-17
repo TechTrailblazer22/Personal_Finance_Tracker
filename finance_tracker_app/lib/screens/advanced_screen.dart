@@ -69,7 +69,7 @@ class _AdvancedScreenState extends State<AdvancedScreen> {
       _connection = null;
     });
     await _save();
-    final result = await _services!.uploads.testHealthConnection(_server.text);
+    final result = await _services!.uploads.testHealthConnection(await _services!.storage.getServerUrl());
     if (!mounted) return;
     setState(() {
       _busyConnection = false;

@@ -15,7 +15,10 @@ class ApiException implements Exception {
   final String message;
   final int? statusCode;
 
-  const ApiException(this.kind, this.message, {this.statusCode});
+  /// The request reached a server but not our API: the saved server address is probably wrong.
+  final bool addressProblem;
+
+  const ApiException(this.kind, this.message, {this.statusCode, this.addressProblem = false});
 
   @override
   String toString() => message;
@@ -98,6 +101,17 @@ class HttpFinanceApi implements FinanceApi {
     if (response.statusCode >= 200 && response.statusCode < 300) return decoded;
 
     final detail = decoded is Map && decoded['detail'] is String ? decoded['detail'] as String : null;
+
+    // Our own endpoints always explain a 404 ("No account found..."). A bare "Not Found", or a page that
+    // is not JSON at all, means the path does not exist on that server: the address is wrong.
+    if (response.statusCode == 404 && (detail == null || detail == 'Not Found')) {
+      throw ApiException(
+        ApiErrorKind.server,
+        "Can't find the Finance Tracker service at ${Uri.parse(base).host}. The server address saved on this phone looks wrong.",
+        statusCode: 404,
+        addressProblem: true,
+      );
+    }
     if (response.statusCode == 401 && authenticated) {
       onUnauthorized?.call();
       throw const ApiException(

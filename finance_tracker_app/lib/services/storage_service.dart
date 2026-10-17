@@ -4,6 +4,38 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_entry.dart';
 
+/// The default backend.
+const String defaultServerUrl = 'https://aditya-finance-backend.onrender.com';
+
+/// Clean up a server address someone typed or an older version saved.
+///
+/// Keeps only scheme + host (+ port and any deliberate sub-path), because the app adds `/api/...` itself.
+/// A leftover `/api` or endpoint name on the end turns every request into `/api/api/...` and the server
+/// answers "Not Found". Returns an empty string for blank input.
+String normalizeServerUrl(String raw) {
+  var url = raw.trim();
+  if (url.isEmpty) return '';
+  if (!RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://').hasMatch(url)) {
+    // "my-server.onrender.com" -> https; a bare IP / localhost is usually plain http on a LAN
+    final local = RegExp(r'^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(/|$)').hasMatch(url);
+    url = '${local ? 'http' : 'https'}://$url';
+  }
+  url = url.split('?').first.split('#').first;
+  url = url.replaceAll(RegExp(r'/+$'), '');
+  const suffixes = ['/api/notifications', '/api/sms/bulk', '/api/health', '/notifications', '/sms/bulk', '/health', '/api'];
+  var stripped = true;
+  while (stripped) {
+    stripped = false;
+    for (final suffix in suffixes) {
+      if (url.toLowerCase().endsWith(suffix)) {
+        url = url.substring(0, url.length - suffix.length).replaceAll(RegExp(r'/+$'), '');
+        stripped = true;
+      }
+    }
+  }
+  return url;
+}
+
 /// Service managing secure credentials and app preferences.
 class StorageService {
   static const _tokenKey = 'finance_tracker_api_token';
@@ -112,18 +144,27 @@ class StorageService {
   /// Get configured backend URL (e.g. Tailscale MagicDNS, LAN IP, or Cloudflare Tunnel)
   Future<String> getServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_serverUrlKey) ??
-        (_builtInServerUrl.isNotEmpty ? _builtInServerUrl : 'https://aditya-finance-backend.onrender.com');
+    // Cleaned on every read, so an address saved by an older version heals itself
+    final saved = normalizeServerUrl(prefs.getString(_serverUrlKey) ?? '');
+    if (saved.isNotEmpty) return saved;
+    return _builtInServerUrl.isNotEmpty ? normalizeServerUrl(_builtInServerUrl) : defaultServerUrl;
+  }
+
+  /// Forget a custom address and use the built-in one again.
+  Future<void> resetServerUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_serverUrlKey);
   }
 
   /// Save configured backend URL
   Future<void> setServerUrl(String url) async {
     final prefs = await SharedPreferences.getInstance();
-    var cleanUrl = url.trim();
-    if (cleanUrl.endsWith('/')) {
-      cleanUrl = cleanUrl.substring(0, cleanUrl.length - 1);
+    final cleanUrl = normalizeServerUrl(url);
+    if (cleanUrl.isEmpty) {
+      await prefs.remove(_serverUrlKey);
+    } else {
+      await prefs.setString(_serverUrlKey, cleanUrl);
     }
-    await prefs.setString(_serverUrlKey, cleanUrl);
   }
 
   /// Get or generate unique random device ID
