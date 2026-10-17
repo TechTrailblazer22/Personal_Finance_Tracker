@@ -243,6 +243,21 @@ def delivery_time_ist(ts: Union[int, float, str, None]) -> Optional[str]:
     return datetime.fromtimestamp(raw, tz=IST).strftime("%H:%M:%S")
 
 
+def delivery_date_ist(ts: Union[int, float, str, None]) -> Optional[date]:
+    """Calendar date (Indian time) of a device delivery timestamp (epoch ms or s)."""
+    if ts is None:
+        return None
+    try:
+        raw = float(ts)
+    except (TypeError, ValueError):
+        return None
+    if raw > 1e11:
+        raw /= 1000.0
+    if not 0 < raw < 4e9:
+        return None
+    return datetime.fromtimestamp(raw, tz=IST).date()
+
+
 def sender_gate(sender: Optional[str]) -> Optional[str]:
     """Reject by sender alone: personal numbers (privacy) and DLT-promotional (-P) headers."""
     s = (sender or "").strip().upper()

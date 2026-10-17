@@ -227,5 +227,17 @@
       "merchant": "esds software solution limited",
       "kind": "ipo"
     }
+  },
+  {
+    "id": 31,
+    "text": "Hi, recharge of Rs. 899 successfully credited to your Airtel number 9575022500, also the validity has been extended till 15-12-2026.",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 899.0,
+      "merchant": "airtel",
+      "kind": "recharge",
+      "date": "2026-10-17"
+    }
   }
 ]

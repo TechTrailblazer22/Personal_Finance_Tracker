@@ -53,7 +53,7 @@ def ist_ms(y, m, d, hh=12, mm=0, ss=0) -> int:
 
 
 class TestLabeledCorpus(unittest.TestCase):
-    """The 30 real messages supplied by the user; every one must be decided without any LLM."""
+    """The labeled messages supplied by the user; every one must be decided without any LLM."""
 
     def setUp(self):
         self.v = SmsVerifier(judge=NoJudge())
@@ -282,8 +282,9 @@ class TestBulkImportEndToEnd(IsolationTestCase):
 
     def test_only_real_transactions_are_imported_with_reasons(self):
         out = self._import(self._msgs())
-        self.assertEqual((out["total"], out["imported"], out["ignored"]), (30, 8, 22))
-        self.assertEqual(sum(out["reasons"].values()), 22)
+        real = sum(m["is_transaction"] for m in CORPUS)
+        self.assertEqual((out["total"], out["imported"], out["ignored"]), (len(CORPUS), real, len(CORPUS) - real))
+        self.assertEqual(sum(out["reasons"].values()), len(CORPUS) - real)
         self.assertIn("promotional_offer", out["reasons"])
         with self.Session() as s:
             merchants = {t.merchant.lower() for t in s.scalars(select(Transaction)).all()}
@@ -292,11 +293,11 @@ class TestBulkImportEndToEnd(IsolationTestCase):
 
     def test_every_imported_row_has_a_time_and_is_returned_with_it(self):
         out = self._import(self._msgs())
-        self.assertEqual(len(out["items"]), 8)
+        self.assertEqual(len(out["items"]), sum(m["is_transaction"] for m in CORPUS))
         self.assertTrue(all(i["time"] and len(i["time"]) == 5 for i in out["items"]))
 
         listing = self.client.get("/api/transactions?limit=50", headers=self._user_headers()).json()["items"]
-        self.assertEqual(len(listing), 8)
+        self.assertEqual(len(listing), sum(m["is_transaction"] for m in CORPUS))
         self.assertTrue(all(i["time"] for i in listing))
         self.assertTrue(all(i["datetime"].endswith(i["time"]) for i in listing))
 
@@ -335,7 +336,7 @@ class TestBulkImportEndToEnd(IsolationTestCase):
                               category="Other", source="manual", sources="manual", dedup_hash="manual-row"))
             s.commit()
         res = self.client.delete("/api/transactions/imported/sms", headers=self._user_headers())
-        self.assertEqual(res.json()["removed"], 8)
+        self.assertEqual(res.json()["removed"], sum(m["is_transaction"] for m in CORPUS))
         remaining = self.client.get("/api/transactions", headers=self._user_headers()).json()["items"]
         self.assertEqual([r["merchant"] for r in remaining], ["Manual"])
 

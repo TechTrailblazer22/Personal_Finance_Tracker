@@ -13,7 +13,7 @@ It also keeps the legacy promotional-text screen used by the notification pipeli
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta
 import logging
 import re
 from typing import Optional, Protocol, Union
@@ -117,126 +117,70 @@ class SmsVerifier:
     def __init__(self, judge: Optional[SmsJudge] = None) -> None:
         self.judge = judge or SmsJudge()
 
+    # (pattern, field order) for the date shapes Indian bank SMS use, in priority order
+    _DATE_PATTERNS = [
+        (re.compile(r'\b(?:on\s+)?(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})\b', re.IGNORECASE), "d-mon-y"),  # 14-Oct-26, 14 Oct 2026
+        (re.compile(r'\b(?:on\s+)?(\d{1,2})([A-Za-z]{3})(\d{2,4})\b', re.IGNORECASE), "d-mon-y"),  # 14OCT26
+        (re.compile(r'\b(?:on\s+)?([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{2,4})\b', re.IGNORECASE), "mon-d-y"),  # Oct 14, 2026
+        (re.compile(r'\bon\s+(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2,4})\b', re.IGNORECASE), "d-m-y"),  # on 14/10/26
+        (re.compile(r'\b(20\d{2})[/\-](\d{1,2})[/\-](\d{1,2})\b'), "y-m-d"),  # 2026-10-14
+        (re.compile(r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](20\d{2})\b'), "d-m-y"),  # 14/10/2026
+        (re.compile(r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2})\b'), "d-m-y"),  # 14-10-26
+    ]
+
+    # Wording just before a date that marks it as a deadline / validity / schedule, not the payment day
+    _NON_EVENT_DATE_CONTEXT = re.compile(
+        r'(?:due|valid(?:ity)?|till|until|upto|expir\w*|ends?|next|payable|before|renew\w*|schedul\w*|starts?|effective)\b[^.\n]{0,28}$',
+        re.IGNORECASE,
+    )
+
+    @staticmethod
+    def _build_date(order: str, groups: tuple) -> Optional[date]:
+        try:
+            if order == "d-mon-y":
+                day, mon, year = int(groups[0]), SmsVerifier._month(groups[1]), int(groups[2])
+            elif order == "mon-d-y":
+                mon, day, year = SmsVerifier._month(groups[0]), int(groups[1]), int(groups[2])
+            elif order == "y-m-d":
+                year, mon, day = int(groups[0]), int(groups[1]), int(groups[2])
+            else:  # d-m-y
+                day, mon, year = int(groups[0]), int(groups[1]), int(groups[2])
+            if year < 100:
+                year += 2000
+            return date(year, mon, day) if mon else None
+        except (TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _month(token: str) -> Optional[int]:
+        return MONTH_NAME_TO_NUM.get(token.lower()[:3]) if not token.isdigit() else int(token)
+
     @staticmethod
     def extract_date_from_body(
         text: str, fallback_ts: Optional[Union[int, float, str]] = None
     ) -> str:
-        """Extract transaction date from SMS body, falling back to delivery timestamp.
+        """Date a transaction happened on, as 'YYYY-MM-DD'.
 
-        Tries 8 Indian bank SMS date patterns. Validates sanity (day, month, year 2015-now+1).
-        Returns ISO date string 'YYYY-MM-DD'.
+        Takes the date written in the SMS body when it is plausible, else the delivery date. A payment
+        cannot happen after the message reporting it, so a body date later than the delivery date
+        (+1 day of slack) is never used, and neither is a date introduced by "due", "valid till",
+        "next", "starts" and the like; those are deadlines and schedules, not the payment day.
+        Without a delivery timestamp, "today" in Indian time is the ceiling.
         """
-        now = datetime.now(timezone.utc)
-        current_year = now.year
+        delivered = sms_rules.delivery_date_ist(fallback_ts)
+        today = datetime.now(IST).date()
+        ceiling = (delivered or today) + timedelta(days=1)
 
-        # 1. Day - MonthName - Year (e.g. "on 14-Oct-26", "14-Oct-2026", "14 Oct 2026", "14/Oct/26")
-        m1 = re.search(r'\b(?:on\s+)?(\d{1,2})[-/\s]([A-Za-z]{3,9})[-/\s](\d{2,4})\b', text, re.IGNORECASE)
-        if m1:
-            try:
-                day = int(m1.group(1))
-                mon_str = m1.group(2).lower()[:3]
-                year = int(m1.group(3))
-                if year < 100:
-                    year += 2000
-                mon = MONTH_NAME_TO_NUM.get(mon_str)
-                if mon and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
+        for pattern, order in SmsVerifier._DATE_PATTERNS:
+            for m in pattern.finditer(text):
+                found = SmsVerifier._build_date(order, m.groups())
+                if not found or not (date(2015, 1, 1) <= found <= ceiling):
+                    continue
+                if SmsVerifier._NON_EVENT_DATE_CONTEXT.search(text[max(0, m.start() - 40): m.start()]):
+                    continue
+                return found.isoformat()
 
-        # 2. No delimiter DayMonthYear (e.g. "14OCT26", "14OCT2026", "on 14OCT26")
-        m2 = re.search(r'\b(?:on\s+)?(\d{1,2})([A-Za-z]{3})(\d{2,4})\b', text, re.IGNORECASE)
-        if m2:
-            try:
-                day = int(m2.group(1))
-                mon_str = m2.group(2).lower()[:3]
-                year = int(m2.group(3))
-                if year < 100:
-                    year += 2000
-                mon = MONTH_NAME_TO_NUM.get(mon_str)
-                if mon and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
-
-        # 3. MonthName Day, Year (e.g. "Oct 14, 2026", "October 14, 2026")
-        m3 = re.search(r'\b(?:on\s+)?([A-Za-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*(\d{2,4})\b', text, re.IGNORECASE)
-        if m3:
-            try:
-                mon_str = m3.group(1).lower()[:3]
-                day = int(m3.group(2))
-                year = int(m3.group(3))
-                if year < 100:
-                    year += 2000
-                mon = MONTH_NAME_TO_NUM.get(mon_str)
-                if mon and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
-
-        # 4. Explicit 'on DD/MM/YY' or 'on DD-MM-YYYY'
-        m4 = re.search(r'\bon\s+(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2,4})\b', text, re.IGNORECASE)
-        if m4:
-            try:
-                day = int(m4.group(1))
-                mon = int(m4.group(2))
-                year = int(m4.group(3))
-                if year < 100:
-                    year += 2000
-                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
-
-        # 5. ISO format YYYY-MM-DD
-        m5 = re.search(r'\b(20\d{2})[/\-](\d{1,2})[/\-](\d{1,2})\b', text)
-        if m5:
-            try:
-                year = int(m5.group(1))
-                mon = int(m5.group(2))
-                day = int(m5.group(3))
-                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
-
-        # 6. Standalone DD/MM/YYYY or DD-MM-YYYY (4-digit year)
-        m6 = re.search(r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](20\d{2})\b', text)
-        if m6:
-            try:
-                day = int(m6.group(1))
-                mon = int(m6.group(2))
-                year = int(m6.group(3))
-                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
-
-        # 7. Standalone DD-MM-YY or DD/MM/YY (2-digit year)
-        m7 = re.search(r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{2})\b', text)
-        if m7:
-            try:
-                day = int(m7.group(1))
-                mon = int(m7.group(2))
-                year = int(m7.group(3)) + 2000
-                if 1 <= mon <= 12 and 1 <= day <= 31 and 2015 <= year <= current_year + 1:
-                    return f"{year:04d}-{mon:02d}-{day:02d}"
-            except Exception:
-                pass
-
-        # Fallback to delivery timestamp
-        if fallback_ts is not None:
-            try:
-                raw_ts = float(fallback_ts)
-                if raw_ts > 1e11:  # milliseconds
-                    raw_ts /= 1000.0
-                if 0 < raw_ts < 4e9:
-                    dt = datetime.fromtimestamp(raw_ts, tz=IST)
-                    return dt.strftime("%Y-%m-%d")
-            except Exception:
-                pass
-
-        return now.strftime("%Y-%m-%d")
+        return (delivered or today).isoformat()
 
     @staticmethod
     def _has_clear_movement(t_lower: str) -> bool:
