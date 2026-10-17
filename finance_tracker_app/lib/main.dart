@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:notification_listener_service/notification_listener_service.dart';
-import 'screens/home_screen.dart';
+import 'screens/startup_gate.dart';
 import 'services/background_worker.dart';
 import 'services/notification_handler.dart';
 
@@ -87,7 +87,7 @@ class FinanceTrackerApp extends StatelessWidget {
           }),
         ),
       ),
-      home: const HomeScreen(),
+      home: const StartupGate(),
     );
   }
 }

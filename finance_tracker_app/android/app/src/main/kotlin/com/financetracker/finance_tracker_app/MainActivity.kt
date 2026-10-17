@@ -1,7 +1,12 @@
 package com.financetracker.finance_tracker_app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import android.provider.Telephony
 import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
@@ -13,7 +18,11 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private val CHANNEL = "finance_tracker/sms_channel"
     private val SMS_PERMISSION_CODE = 101
+    private val GENERIC_PERMISSION_CODE = 102
     private var pendingResult: MethodChannel.Result? = null
+
+    // A runtime-permission request started by the onboarding flow: (manifest permission, reply channel)
+    private var pendingPermission: Pair<String, MethodChannel.Result>? = null
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -51,6 +60,49 @@ class MainActivity : FlutterActivity() {
                         }
                     }.start()
                 }
+
+                // ---- onboarding: permission status / request / settings shortcuts ----
+                "permissionStatus" -> {
+                    val name = call.argument<String>("name")
+                    if (name == "battery") {
+                        result.success(if (isIgnoringBatteryOptimizations()) "granted" else "denied")
+                    } else {
+                        val permission = manifestPermission(name)
+                        result.success(
+                            if (permission == null || isGranted(permission)) "granted" else "denied"
+                        )
+                    }
+                }
+                "requestPermission" -> {
+                    val permission = manifestPermission(call.argument<String>("name"))
+                    when {
+                        permission == null || isGranted(permission) -> result.success("granted")
+                        pendingPermission != null -> result.error("BUSY", "Another permission request is in progress", null)
+                        else -> {
+                            pendingPermission = Pair(permission, result)
+                            ActivityCompat.requestPermissions(this, arrayOf(permission), GENERIC_PERMISSION_CODE)
+                        }
+                    }
+                }
+                "openAppSettings" -> {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    result.success(true)
+                }
+                "requestIgnoreBatteryOptimizations" -> {
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (e: Exception) {
+                        // Some OEM builds do not ship the direct dialog: fall back to the list screen
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    result.success(true)
+                }
                 else -> {
                     result.notImplemented()
                 }
@@ -60,11 +112,41 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == SMS_PERMISSION_CODE) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            pendingResult?.success(granted)
-            pendingResult = null
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        when (requestCode) {
+            SMS_PERMISSION_CODE -> {
+                pendingResult?.success(granted)
+                pendingResult = null
+            }
+            GENERIC_PERMISSION_CODE -> {
+                val pending = pendingPermission ?: return
+                pendingPermission = null
+                val status = when {
+                    granted -> "granted"
+                    // No rationale after a refusal means Android will not show the dialog again:
+                    // either "don't ask again", or the permission is restricted for sideloaded apps.
+                    // Either way the only way forward is App Info settings.
+                    !ActivityCompat.shouldShowRequestPermissionRationale(this, pending.first) -> "blocked"
+                    else -> "denied"
+                }
+                pending.second.success(status)
+            }
         }
+    }
+
+    private fun isGranted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Maps the names used by Dart to manifest permissions; null means "not needed on this Android version". */
+    private fun manifestPermission(name: String?): String? = when (name) {
+        "sms" -> Manifest.permission.READ_SMS
+        "post_notifications" -> if (Build.VERSION.SDK_INT >= 33) Manifest.permission.POST_NOTIFICATIONS else null
+        else -> null
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        return pm.isIgnoringBatteryOptimizations(packageName)
     }
 
     /**

@@ -10,6 +10,11 @@ class StorageService {
   static const _deviceIdKey = 'finance_tracker_device_id';
   static const _allowedAppsKey = 'finance_tracker_allowed_apps';
   static const _userEmailKey = 'finance_tracker_user_email';
+  static const _onboardingSkippedKey = 'finance_tracker_onboarding_skipped';
+
+  // Values baked into a build with --dart-define, so a client build needs no manual setup
+  static const _builtInServerUrl = String.fromEnvironment('SERVER_URL');
+  static const _builtInApiToken = String.fromEnvironment('API_TOKEN');
 
   final FlutterSecureStorage _secureStorage = const FlutterSecureStorage(
     aOptions: AndroidOptions(
@@ -29,10 +34,22 @@ class StorageService {
     await prefs.setString(_userEmailKey, email.trim());
   }
 
+  /// Whether the user chose "Skip for now" on the first-run permission screen
+  Future<bool> isOnboardingSkipped() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_onboardingSkippedKey) ?? false;
+  }
+
+  Future<void> setOnboardingSkipped(bool skipped) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_onboardingSkippedKey, skipped);
+  }
+
   /// Fetch API token from Android Keystore backed secure storage
   Future<String?> getApiToken() async {
     final token = await _secureStorage.read(key: _tokenKey);
-    return (token != null && token.isNotEmpty) ? token : null;
+    if (token != null && token.isNotEmpty) return token;
+    return _builtInApiToken.isNotEmpty ? _builtInApiToken : null;
   }
 
   /// Persist API token securely
@@ -43,7 +60,8 @@ class StorageService {
   /// Get configured backend URL (e.g. Tailscale MagicDNS, LAN IP, or Cloudflare Tunnel)
   Future<String> getServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getString(_serverUrlKey) ?? 'https://aditya-finance-backend.onrender.com';
+    return prefs.getString(_serverUrlKey) ??
+        (_builtInServerUrl.isNotEmpty ? _builtInServerUrl : 'https://aditya-finance-backend.onrender.com');
   }
 
   /// Save configured backend URL

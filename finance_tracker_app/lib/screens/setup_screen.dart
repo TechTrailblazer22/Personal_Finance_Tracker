@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:notification_listener_service/notification_listener_service.dart';
 import '../services/api_client.dart';
 import '../services/storage_service.dart';
+import 'onboarding_screen.dart';
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({super.key});
@@ -175,6 +176,17 @@ class _SetupScreenState extends State<SetupScreen> {
       appBar: AppBar(
         title: const Text('Listener Setup'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.verified_user_outlined),
+            tooltip: 'Permissions',
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute(
+                builder: (ctx) => OnboardingScreen(allowSkip: false, onFinished: () => Navigator.of(ctx).pop()),
+              ));
+              _loadConfig();
+              _checkPermissions();
+            },
+          ),
           IconButton(
             icon: const Icon(Icons.help_outline),
             tooltip: 'Sideloaded APK Help',

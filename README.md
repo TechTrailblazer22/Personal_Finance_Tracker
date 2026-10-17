@@ -35,6 +35,26 @@ Personal finance tracker for India. Three clients feed one FastAPI backend and o
 
 `finance_tracker/tests/data/sms_labeled.json` is the labeled corpus; add every misclassified message there.
 
+## Giving the Android app to a client
+
+Build an APK with the server details baked in, so the client never types a URL or token:
+
+```bash
+cd finance_tracker_app
+flutter build apk --release   --dart-define=SERVER_URL=https://aditya-finance-backend.onrender.com   --dart-define=API_TOKEN=<the API_TOKEN set on Render>
+# -> build/app/outputs/flutter-apk/app-release.apk
+```
+
+On first open the app walks the client through setup on its own:
+
+1. **Account email**: the email they sign in with on the website. Payments from the phone appear under it.
+2. **SMS** and **notification** dialogs appear immediately; **Notification access** and **battery** open the matching system screen.
+3. **"Allow restricted settings"**: Android 13+ blocks SMS and notification access for apps installed from a file, and no app can switch that off for itself. If a permission is blocked, the app shows a short walkthrough with an **Open App info** button (App info, then the three-dot menu, then *Allow restricted settings*), and asks again automatically when the client comes back. The menu entry only appears after the app has tried once, which the first-run prompts do.
+
+The Connection tab has a shield icon to reopen this screen later. Release builds are signed with the debug key; create a real keystore before distributing widely or publishing.
+
+The token is baked into the APK, so treat each distributed build as sharing that secret and rotate `API_TOKEN` if a build leaks.
+
 ## Run
 
 ```bash
