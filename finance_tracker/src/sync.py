@@ -38,6 +38,7 @@ def run_sync(
     enable_llm_fallback: bool = True,
     ollama_model: Optional[str] = None,
     reset_state: bool = False,
+    user_id: str = "default_user",
 ) -> list[TransactionRecord]:
     """Execute the fetch, parse, and database storage pipeline.
 
@@ -47,6 +48,7 @@ def run_sync(
         enable_llm_fallback: Whether to use local Ollama fallback for unmatched emails.
         ollama_model: Specific Ollama model name.
         reset_state: If True, resets sync state to force fresh backfill.
+        user_id: Account the extracted records are attached to.
 
     Returns:
         List of parsed TransactionRecords.
@@ -94,17 +96,17 @@ def run_sync(
                 extracted_records.append(record)
                 if not dry_run:
                     # Save to transactions table
-                    txn = save_transaction(session, record)
+                    txn = save_transaction(session, record, user_id=user_id)
                     if txn:
                         saved_to_db_count += 1
 
                     # Save to bills table if bill
                     if record.type == "bill":
-                        save_bill_from_record(session, record)
+                        save_bill_from_record(session, record, user_id=user_id)
 
                     # Save to investments table if investment
                     if record.type == "investment":
-                        save_investment_from_record(session, record)
+                        save_investment_from_record(session, record, user_id=user_id)
 
                     # Record in processed_emails audit table
                     record_processed_email(

@@ -41,3 +41,6 @@ data/*.db
 .idea/
 .DS_Store
 Thumbs.db
+
+# Generated signing secret (auto-created when JWT_SECRET is unset)
+data/.jwt_secret

@@ -36,13 +36,20 @@ class MainActivity : FlutterActivity() {
                         result.error("PERMISSION_DENIED", "SMS read permission not granted", null)
                         return@setMethodCallHandler
                     }
-                    val maxCount = call.argument<Int>("limit") ?: 1000
-                    try {
-                        val messages = readSmsMessages(maxCount)
-                        result.success(messages)
-                    } catch (e: Exception) {
-                        result.error("QUERY_ERROR", e.localizedMessage, null)
-                    }
+                    // Dart sends small ints as Integer and epoch-ms values as Long
+                    val sinceMs = (call.argument<Any>("since_ms") as? Number)?.toLong() ?: 0L
+                    val untilMs = (call.argument<Any>("until_ms") as? Number)?.toLong() ?: 0L
+                    val maxCount = (call.argument<Any>("limit") as? Number)?.toInt() ?: MAX_SMS_SAFETY_CAP
+
+                    // A long window can mean tens of thousands of rows: keep it off the UI thread
+                    Thread {
+                        try {
+                            val messages = readSmsMessages(sinceMs, untilMs, maxCount)
+                            runOnUiThread { result.success(messages) }
+                        } catch (e: Exception) {
+                            runOnUiThread { result.error("QUERY_ERROR", e.localizedMessage, null) }
+                        }
+                    }.start()
                 }
                 else -> {
                     result.notImplemented()
@@ -60,7 +67,14 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun readSmsMessages(limit: Int): List<Map<String, Any>> {
+    /**
+     * Reads inbox messages delivered in [sinceMs, untilMs). A bound of 0 means "unbounded".
+     *
+     * The window is applied in code rather than in the SQL selection: passing a null selection is
+     * the one query shape every OEM provider (OneUI, MIUI, ColorOS) accepts. Rows are newest-first,
+     * so the date column is read before the body and out-of-window rows are skipped cheaply.
+     */
+    private fun readSmsMessages(sinceMs: Long, untilMs: Long, limit: Int): List<Map<String, Any>> {
         val list = mutableListOf<Map<String, Any>>()
         val uri = Telephony.Sms.Inbox.CONTENT_URI
         val projection = arrayOf(
@@ -81,9 +95,12 @@ class MainActivity : FlutterActivity() {
             val dateIdx = it.getColumnIndex(Telephony.Sms.DATE)
 
             while (it.moveToNext() && list.size < limit) {
+                val date = if (dateIdx != -1) it.getLong(dateIdx) else System.currentTimeMillis()
+                if (untilMs > 0L && date >= untilMs) continue
+                if (sinceMs > 0L && date < sinceMs) continue
+
                 val address = if (addressIdx != -1) it.getString(addressIdx) ?: "" else ""
                 val body = if (bodyIdx != -1) it.getString(bodyIdx) ?: "" else ""
-                val date = if (dateIdx != -1) it.getLong(dateIdx) else System.currentTimeMillis()
 
                 list.add(mapOf(
                     "sender" to address,
@@ -93,5 +110,10 @@ class MainActivity : FlutterActivity() {
             }
         }
         return list
+    }
+
+    companion object {
+        // Upper bound on a single import so a pathological inbox cannot exhaust memory
+        private const val MAX_SMS_SAFETY_CAP = 50000
     }
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 import './index.css';
 import './App.css';
@@ -40,6 +40,7 @@ function DashboardContent() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [showAddModal, setShowAddModal] = useState(false);
+  const lastCountRef = useRef(null);
 
   const showToast = (message, type = 'info') => {
     const id = Date.now() + Math.random().toString(36).substr(2, 4);
@@ -58,20 +59,27 @@ function DashboardContent() {
     if (!isAuthenticated) return;
     try {
       if (!silent) setIsRefreshing(true);
-      const [overview, health] = await Promise.all([
-        api.getOverview().catch((err) => {
-          console.warn('Overview fetch notice:', err.message);
-          return null;
-        }),
-        api.getHealth().catch((err) => {
-          console.warn('Health fetch notice:', err.message);
-          return null;
-        }),
-      ]);
+      // The cheap health probe runs on every poll; the heavy overview aggregate is only
+      // refetched on explicit/first loads or when the transaction count actually changed.
+      const health = await api.getHealth().catch((err) => {
+        console.warn('Health fetch notice:', err.message);
+        return null;
+      });
+      const healthCount = health?.stats?.transactions;
+      const countChanged =
+        healthCount !== undefined && lastCountRef.current !== null && healthCount !== lastCountRef.current;
+      const needOverview = !silent || countChanged || lastCountRef.current === null;
+      const overview = needOverview
+        ? await api.getOverview().catch((err) => {
+            console.warn('Overview fetch notice:', err.message);
+            return null;
+          })
+        : null;
+      if (healthCount !== undefined) lastCountRef.current = healthCount;
 
       if (overview) {
         setOverviewData(overview);
-      } else {
+      } else if (needOverview) {
         setOverviewData((prev) => prev || {
           kpis: { month_spend: 0, month_inflow: 0, net_balance: 0, total_spend: 0, total_credits: 0, pending_bills: 0, expense_count: 0 },
           channels: { notification_count: 0, email_count: 0, unified_count: 0, total_records: 0 },
@@ -117,10 +125,18 @@ function DashboardContent() {
   useEffect(() => {
     if (isAuthenticated) {
       loadGlobalData();
+      // Poll gently, and not at all while the tab is in the background
       const interval = setInterval(() => {
-        loadGlobalData(true);
-      }, 5000);
-      return () => clearInterval(interval);
+        if (!document.hidden) loadGlobalData(true);
+      }, 10000);
+      const onVisible = () => {
+        if (!document.hidden) loadGlobalData(true);
+      };
+      document.addEventListener('visibilitychange', onVisible);
+      return () => {
+        clearInterval(interval);
+        document.removeEventListener('visibilitychange', onVisible);
+      };
     }
   }, [isAuthenticated]);
 

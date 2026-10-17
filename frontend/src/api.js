@@ -260,6 +260,22 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Delete a wrongly imported row and block look-alike SMS from being imported again
+  async markNotTransaction(txnId) {
+    const res = await authFetch(`${BASE_URL}/transactions/${txnId}/not-a-transaction`, {
+      method: 'POST',
+    });
+    return handleResponse(res);
+  },
+
+  // Remove all of the user's SMS-imported rows so a fresh import can run with the current rules
+  async clearSmsImports() {
+    const res = await authFetch(`${BASE_URL}/transactions/imported/sms`, {
+      method: 'DELETE',
+    });
+    return handleResponse(res);
+  },
+
   // Manual transaction entry
   async addManualTransaction(data) {
     const res = await authFetch(`${BASE_URL}/transactions/manual`, {

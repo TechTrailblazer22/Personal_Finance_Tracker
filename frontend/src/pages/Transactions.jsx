@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Download, Filter, RefreshCw, Check, ArrowUpDown, Calendar, Receipt, UploadCloud } from 'lucide-react';
+import { Search, Download, RefreshCw, Calendar, Receipt, UploadCloud, Ban, Trash2 } from 'lucide-react';
 import SourceBadge from '../components/SourceBadge';
 import EmptyState from '../components/EmptyState';
 import { SkeletonTable } from '../components/Skeleton';
@@ -17,6 +17,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [sourceFilter, setSourceFilter] = useState('All');
   const [updatingId, setUpdatingId] = useState(null);
+  const [removingId, setRemovingId] = useState(null);
   const [showImportModal, setShowImportModal] = useState(false);
 
   const handleImportSuccess = (res) => {
@@ -35,6 +36,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         limit: 200,
       });
       setTransactions(data.items || []);
+      if (data.categories?.length) setCategories(data.categories);
     } catch (err) {
       if (!silent) {
         const msg = String(err?.message || '');
@@ -49,12 +51,8 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   };
 
   useEffect(() => {
+    // Live updates arrive through refreshKey, which App bumps when the transaction count changes
     loadTransactions();
-    // Auto-poll every 5 seconds to ensure live real-time updates when phone pays
-    const interval = setInterval(() => {
-      loadTransactions(true);
-    }, 5000);
-    return () => clearInterval(interval);
   }, [typeFilter, categoryFilter, sourceFilter, refreshKey]);
 
   // Debounced search
@@ -81,16 +79,43 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
     }
   };
 
+  // Wrongly imported (ad, offer, notice): delete it and block that message shape for future imports
+  const handleNotATransaction = async (t) => {
+    if (!window.confirm(`Remove "${t.merchant}" (₹${Number(t.amount).toFixed(2)}) as not a transaction?\nSimilar messages will be skipped in future imports.`)) return;
+    try {
+      setRemovingId(t.id);
+      const res = await api.markNotTransaction(t.id);
+      setTransactions(prev => prev.filter(x => x.id !== t.id));
+      onShowToast?.(res.template_blocked ? 'Removed. Look-alike messages will be skipped from now on.' : 'Removed.', 'success');
+    } catch (err) {
+      onShowToast?.(`Could not remove transaction: ${err.message}`, 'error');
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const handleClearSmsImports = async () => {
+    if (!window.confirm('Remove ALL transactions imported from SMS?\nUse this before re-importing with the improved filter. Gmail, mobile alerts, statements and manual entries are not touched.')) return;
+    try {
+      const res = await api.clearSmsImports();
+      onShowToast?.(`Removed ${res.removed} SMS-imported transactions`, 'success');
+      loadTransactions();
+    } catch (err) {
+      onShowToast?.(`Could not clear SMS imports: ${err.message}`, 'error');
+    }
+  };
+
   // CSV Export
   const handleExportCSV = () => {
     if (transactions.length === 0) {
       onShowToast?.('No transactions to export', 'error');
       return;
     }
-    const headers = ['ID', 'Date', 'Merchant', 'Amount', 'Currency', 'Type', 'Category', 'Source', 'UPI_Ref', 'Account_Last4'];
+    const headers = ['ID', 'Date', 'Time', 'Merchant', 'Amount', 'Currency', 'Type', 'Category', 'Source', 'UPI_Ref', 'Account_Last4'];
     const rows = transactions.map(t => [
       t.id,
-      t.date,
+      t.display_date,
+      t.time || '',
       `"${(t.merchant || '').replace(/"/g, '""')}"`,
       t.amount,
       t.currency,
@@ -174,6 +199,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
           >
             <option value="All">All Ingestion Channels</option>
             <option value="statement">📄 Bank Statement</option>
+            <option value="sms">💬 SMS Import</option>
             <option value="notification">📱 Mobile Push</option>
             <option value="email">✉️ Gmail Sync</option>
             <option value="both">⚡ Cross-Source Unified</option>
@@ -184,6 +210,14 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
             <UploadCloud size={15} />
             Import Statement
           </button>
+
+          {/* Action: Clear SMS imports (only when viewing the SMS channel) */}
+          {sourceFilter === 'sms' && (
+            <button className="btn btn-secondary" onClick={handleClearSmsImports} title="Remove all SMS-imported rows">
+              <Trash2 size={15} />
+              Clear SMS imports
+            </button>
+          )}
 
           {/* Action: Export CSV */}
           <button className="btn btn-secondary" onClick={handleExportCSV}>
@@ -248,6 +282,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
                   <th>UPI Ref</th>
                   <th>Account</th>
                   <th style={{ textAlign: 'right' }}>Amount</th>
+                  <th style={{ textAlign: 'center' }}>Wrong?</th>
                 </tr>
               </thead>
               <tbody>
@@ -257,7 +292,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
                     <React.Fragment key={groupDate}>
                       {/* Date Header Separator Row */}
                       <tr className="date-group-header">
-                        <td colSpan={8} style={{ padding: '8px 16px' }}>
+                        <td colSpan={9} style={{ padding: '8px 16px' }}>
                           <span className="date-group-pill">
                             <Calendar size={12} /> {groupDate}
                           </span>
@@ -269,6 +304,9 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
                         <tr key={t.id}>
                           <td style={{ color: '#94a3b8', fontFamily: 'var(--font-mono)', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
                             {t.display_date}
+                            {t.time && (
+                              <div style={{ color: '#cbd5e1', fontSize: '0.74rem', marginTop: '2px' }}>{t.time}</div>
+                            )}
                           </td>
                           <td>
                             <div style={{ fontWeight: 600, color: '#f8fafc' }}>{t.merchant}</div>
@@ -304,6 +342,16 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
                           </td>
                           <td style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.92rem', color: t.type === 'credit' ? '#34d399' : '#fff' }}>
                             {t.type === 'credit' ? '+' : '-'}₹{Number(t.amount).toFixed(2)}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            <button
+                              className="btn btn-secondary btn-icon"
+                              title="Not a transaction: remove and skip look-alikes"
+                              disabled={removingId === t.id}
+                              onClick={() => handleNotATransaction(t)}
+                            >
+                              <Ban size={14} />
+                            </button>
                           </td>
                         </tr>
                       ))}

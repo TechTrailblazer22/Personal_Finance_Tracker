@@ -11,3 +11,11 @@ env/
 .env
 tests/
 *.log
+
+# Never bake local data or secrets into the image
+data/*.db
+data/*.sqlite
+data/*.json
+data/.jwt_secret
+credentials.json
+token.json

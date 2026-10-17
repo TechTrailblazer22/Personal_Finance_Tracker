@@ -40,7 +40,7 @@ class _SetupScreenState extends State<SetupScreen> {
     final email = await _storageService.getUserEmail();
     setState(() {
       _urlController.text = url;
-      _tokenController.text = token ?? 'finance_tracker_secret_token_12345';
+      _tokenController.text = token ?? '';
       _emailController.text = email;
     });
   }

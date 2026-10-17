@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import '../models/sms_time_window.dart';
 import '../services/api_client.dart';
+import '../services/sms_prefilter.dart';
 
 class SmsImportScreen extends StatefulWidget {
   const SmsImportScreen({super.key});
@@ -15,12 +18,40 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
   bool _isLoading = false;
   String _statusText = '';
-  int _scanLimit = 1000;
+  SmsTimeWindow _window = SmsTimeWindow.preset(SmsWindowKind.lastMonth);
   final TextEditingController _userIdController = TextEditingController(text: 'default_user');
 
   // Results
   Map<String, dynamic>? _importResult;
   String? _errorMessage;
+
+  static const Map<SmsWindowKind, String> _presetChips = {
+    SmsWindowKind.lastWeek: '1 week',
+    SmsWindowKind.lastMonth: '1 month',
+    SmsWindowKind.last3Months: '3 months',
+    SmsWindowKind.last6Months: '6 months',
+    SmsWindowKind.lastYear: '1 year',
+    SmsWindowKind.allTime: 'All time',
+  };
+
+  Future<void> _pickCustomRange() async {
+    final now = DateTime.now();
+    final current = _window;
+    final picked = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2015),
+      lastDate: now,
+      initialDateRange: current.kind == SmsWindowKind.custom && current.start != null
+          ? DateTimeRange(
+              start: current.start!,
+              end: current.end!.subtract(const Duration(days: 1)),
+            )
+          : DateTimeRange(start: SmsTimeWindow.monthsAgo(now, 1), end: now),
+    );
+    if (picked != null && mounted) {
+      setState(() => _window = SmsTimeWindow.custom(picked.start, picked.end));
+    }
+  }
 
   @override
   void dispose() {
@@ -48,29 +79,21 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
       }
 
       // 2. Query SMS messages via native ContentResolver
-      setState(() => _statusText = 'Scanning SMS inbox (up to $_scanLimit messages)...');
+      final window = _window;
+      setState(() => _statusText = 'Scanning SMS from ${window.label}...');
       final List<dynamic>? rawMessages = await _smsChannel.invokeMethod<List<dynamic>>(
         'getSmsMessages',
-        {'limit': _scanLimit},
+        {'since_ms': window.sinceMs, 'until_ms': window.untilMs},
       );
 
       if (rawMessages == null || rawMessages.isEmpty) {
-        throw Exception('No SMS messages found on this device.');
+        throw Exception('No SMS messages found for ${window.label}.');
       }
 
       setState(() => _statusText = 'Found ${rawMessages.length} SMS. Filtering financial alerts...');
 
-      // 3. Format & pre-filter for financial SMS (excluding promotional scratch cards, card limit ads, loan spam, and payment requests)
-      final movementPattern = RegExp(
-        r'\b(?:debited|credited|transferred|paid|spent|withdrawn|recharged|deposited|deducted|auto[- ]?debit)\b',
-        caseSensitive: false,
-      );
-
-      final promoPattern = RegExp(
-        r"(?:scratch\s*card|scratch\s*reward|refer\s*and\s*earn|win\s*up\s*to|you\s*have\s*won|you've\s*won|congrats|pre[- ]?approved|instant\s*loan|personal\s*loan|requested\s*money|has\s*requested|reminder\s*:\s*your\s*bill|card\s*with\s*(?:up\s*to|upto|limit)|credit\s*limit|card\s*limit|is\s*available|are\s*available|eligible\s*for|activate\s*your\s*card|avail\s*up\s*to)",
-        caseSensitive: false,
-      );
-
+      // 3. On-device screen: personal chats and promotional senders never leave the phone.
+      // The server makes the real "is this a payment?" decision (see SmsPrefilter).
       final List<Map<String, dynamic>> financialMessages = [];
       for (final item in rawMessages) {
         if (item is Map) {
@@ -78,26 +101,18 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           final body = item['body']?.toString() ?? '';
           final date = item['date'] is int ? item['date'] as int : DateTime.now().millisecondsSinceEpoch;
 
-          final trimmed = body.trim();
-          if (trimmed.isNotEmpty) {
-            final hasMovement = movementPattern.hasMatch(trimmed);
-            final isPromo = promoPattern.hasMatch(trimmed);
-
-            // Mandatory requirement: Must have a clear movement verb and must NOT be a pure promo/card offer
-            if (hasMovement && !isPromo) {
-              financialMessages.add({
-                'sender': sender,
-                'body': body,
-                'received_at': date,
-              });
-            }
+          if (SmsPrefilter.shouldUpload(sender, body)) {
+            financialMessages.add({
+              'sender': sender,
+              'body': body,
+              'received_at': date,
+            });
           }
         }
       }
 
-
       if (financialMessages.isEmpty) {
-        throw Exception('No financial/banking messages detected in the scanned ${rawMessages.length} SMS.');
+        throw Exception('No payment-like messages found in the ${rawMessages.length} SMS from ${window.label}.');
       }
 
       // 4. Batch upload in safe chunks of 150 messages
@@ -108,6 +123,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
       int cumulativeImported = 0;
       int cumulativeDuplicates = 0;
       int cumulativeIgnored = rawMessages.length - financialMessages.length;
+      final List<Map<String, dynamic>> importedItems = [];
+      final Map<String, int> skippedReasons = {};
 
       for (int i = 0; i < totalBatches; i++) {
         final start = i * batchSize;
@@ -121,6 +138,12 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           cumulativeImported += (res.data!['imported'] as int? ?? 0);
           cumulativeDuplicates += (res.data!['duplicates'] as int? ?? 0);
           cumulativeIgnored += (res.data!['ignored'] as int? ?? 0);
+          for (final entry in ((res.data!['reasons'] as Map?) ?? {}).entries) {
+            skippedReasons[entry.key.toString()] = (skippedReasons[entry.key.toString()] ?? 0) + (entry.value as int);
+          }
+          for (final item in ((res.data!['items'] as List?) ?? [])) {
+            if (item is Map) importedItems.add(Map<String, dynamic>.from(item));
+          }
         } else {
           if (cumulativeImported == 0 && i == 0) {
             throw Exception(res.message);
@@ -135,7 +158,9 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           'imported': cumulativeImported,
           'duplicates': cumulativeDuplicates,
           'ignored': cumulativeIgnored,
-          'message': 'Scanned ${rawMessages.length} messages (${financialMessages.length} financial alerts). Successfully imported $cumulativeImported transactions.',
+          'items': importedItems,
+          'reasons': skippedReasons,
+          'message': 'Scanned ${rawMessages.length} messages from ${window.label} (${financialMessages.length} financial alerts). Successfully imported $cumulativeImported transactions.',
         };
         _statusText = 'Import complete!';
       });
@@ -150,6 +175,91 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
         });
       }
     }
+  }
+
+  static const Map<String, String> _reasonLabels = {
+    'promotional_offer': 'offers & ads',
+    'loan_or_card_offer': 'loan / card offers',
+    'plan_expiry_notice': 'plan-expiry notices',
+    'statement_or_due_reminder': 'statements & due reminders',
+    'market_tips': 'stock / IPO tips',
+    'scheduled_future_payment': 'upcoming payments',
+    'otp': 'OTPs',
+    'failed_transaction': 'failed payments',
+    'payment_request': 'payment requests',
+    'card_bill_payment_ack': 'card-bill acknowledgements',
+    'no_transaction_event': 'not payments',
+    'promotional_sender': 'promotional senders',
+    'blocked_by_user': 'marked "not a transaction"',
+    'blocked_by_llm': 'known ads',
+    'ambiguous_unverified': 'unclear (not imported)',
+  };
+
+  List<Widget> _buildSkippedSummary(ThemeData theme) {
+    final reasons = (_importResult?['reasons'] as Map?) ?? {};
+    if (reasons.isEmpty) return const [];
+    final parts = reasons.entries
+        .map((e) => '${e.value} ${_reasonLabels[e.key] ?? e.key.toString().replaceAll('_', ' ')}')
+        .join(' · ');
+    return [
+      const SizedBox(height: 12),
+      Text(
+        'Skipped: $parts',
+        textAlign: TextAlign.center,
+        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+      ),
+    ];
+  }
+
+  /// Every extracted transaction with its date and time of day, newest first as returned by the server.
+  List<Widget> _buildImportedList(ThemeData theme) {
+    final items = (_importResult?['items'] as List?) ?? const [];
+    if (items.isEmpty) return const [];
+    const maxShown = 200;
+    final money = NumberFormat('#,##0.00', 'en_IN');
+    final dateFmt = DateFormat('d MMM yyyy');
+
+    String when(Map item) {
+      final raw = item['date']?.toString() ?? '';
+      final parsed = DateTime.tryParse(raw.length >= 10 ? raw.substring(0, 10) : raw);
+      final day = parsed != null ? dateFmt.format(parsed) : raw;
+      final time = item['time']?.toString();
+      return time == null || time.isEmpty ? day : '$day · $time';
+    }
+
+    return [
+      const Divider(height: 28),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Text('Extracted messages (${items.length})', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+      ),
+      const SizedBox(height: 8),
+      for (final raw in items.take(maxShown))
+        if (raw is Map)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              raw['type'] == 'credit' ? Icons.south_west : Icons.north_east,
+              color: raw['type'] == 'credit' ? Colors.green : Colors.redAccent,
+              size: 20,
+            ),
+            title: Text(raw['merchant']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(when(raw)),
+            trailing: Text(
+              '${raw['type'] == 'credit' ? '+' : '-'}₹${money.format((raw['amount'] as num?) ?? 0)}',
+              style: TextStyle(
+                fontWeight: FontWeight.bold,
+                color: raw['type'] == 'credit' ? Colors.green : null,
+              ),
+            ),
+          ),
+      if (items.length > maxShown)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text('+ ${items.length - maxShown} more on the web dashboard', style: theme.textTheme.bodySmall),
+        ),
+    ];
   }
 
   @override
@@ -270,22 +380,72 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
             ),
             const SizedBox(height: 16),
 
-            // Scan Depth Limit
-            DropdownButtonFormField<int>(
-              initialValue: _scanLimit,
-              decoration: InputDecoration(
-                labelText: 'Messages Scan Depth',
-                prefixIcon: const Icon(Icons.filter_list),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              ),
-              items: const [
-                DropdownMenuItem(value: 300, child: Text('Last 300 SMS (~1-2 months)')),
-                DropdownMenuItem(value: 1000, child: Text('Last 1,000 SMS (~3-6 months)')),
-                DropdownMenuItem(value: 3000, child: Text('Last 3,000 SMS (~1-2 years)')),
+            // Time window to import
+            Text('Import messages from', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final entry in _presetChips.entries)
+                  ChoiceChip(
+                    label: Text(entry.value),
+                    selected: _window.kind == entry.key,
+                    onSelected: _isLoading
+                        ? null
+                        : (_) => setState(() => _window = SmsTimeWindow.preset(entry.key)),
+                  ),
+                ChoiceChip(
+                  label: const Text('Specific month'),
+                  selected: _window.kind == SmsWindowKind.month,
+                  onSelected: _isLoading
+                      ? null
+                      : (_) {
+                          final now = DateTime.now();
+                          setState(() => _window = SmsTimeWindow.month(now.year, now.month));
+                        },
+                ),
+                ChoiceChip(
+                  label: const Text('Custom range'),
+                  selected: _window.kind == SmsWindowKind.custom,
+                  onSelected: _isLoading ? null : (_) => _pickCustomRange(),
+                ),
               ],
-              onChanged: (val) {
-                if (val != null) setState(() => _scanLimit = val);
-              },
+            ),
+            const SizedBox(height: 12),
+            if (_window.kind == SmsWindowKind.month)
+              DropdownButtonFormField<DateTime>(
+                key: ValueKey(_window.start),
+                initialValue: _window.start,
+                decoration: InputDecoration(
+                  labelText: 'Month',
+                  prefixIcon: const Icon(Icons.calendar_month),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+                items: [
+                  for (final m in SmsTimeWindow.recentMonths(DateTime.now()))
+                    DropdownMenuItem(value: m, child: Text(DateFormat('MMMM yyyy').format(m))),
+                ],
+                onChanged: _isLoading
+                    ? null
+                    : (m) {
+                        if (m != null) setState(() => _window = SmsTimeWindow.month(m.year, m.month));
+                      },
+              ),
+            if (_window.kind == SmsWindowKind.custom)
+              OutlinedButton.icon(
+                onPressed: _isLoading ? null : _pickCustomRange,
+                icon: const Icon(Icons.date_range),
+                label: Text(_window.label),
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                ),
+              ),
+            const SizedBox(height: 8),
+            Text(
+              'Selected: ${_window.label}',
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 24),
 
@@ -395,6 +555,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
                           ),
                         ],
                       ),
+                      ..._buildSkippedSummary(theme),
+                      ..._buildImportedList(theme),
                       const SizedBox(height: 16),
                       Text(
                         'All new transactions are now visible on your Web Dashboard at https://aditya-finance-frontend.onrender.com',

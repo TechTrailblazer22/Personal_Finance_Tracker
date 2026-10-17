@@ -377,6 +377,7 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
                   <tr key={tx.id}>
                     <td style={{ color: '#94a3b8', fontFamily: 'var(--font-mono)', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
                       {tx.display_date}
+                      {tx.time && <span style={{ color: '#cbd5e1' }}> · {tx.time}</span>}
                     </td>
                     <td style={{ fontWeight: 600, color: '#f8fafc' }}>
                       {tx.merchant}

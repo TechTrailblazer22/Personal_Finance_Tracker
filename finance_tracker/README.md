@@ -1,3 +1,5 @@
+> **Note:** this file documents the original Gmail + Streamlit build (phases 1-6). The current architecture, configuration and run instructions are in the [root README](../README.md).
+
 # Personal Finance Tracker
 
 A local, private personal finance tracker for India that monitors your Gmail for financial emails (bank alerts, UPI, credit card statements, subscriptions, investments), stores extracted records in a local SQLite database, and presents insights via a Streamlit dashboard.

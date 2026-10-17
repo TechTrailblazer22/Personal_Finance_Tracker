@@ -32,7 +32,7 @@ class StorageService {
   /// Fetch API token from Android Keystore backed secure storage
   Future<String?> getApiToken() async {
     final token = await _secureStorage.read(key: _tokenKey);
-    return (token != null && token.isNotEmpty) ? token : 'finance_tracker_secret_token_12345';
+    return (token != null && token.isNotEmpty) ? token : null;
   }
 
   /// Persist API token securely

@@ -16,13 +16,19 @@ import jwt
 from jwt import PyJWKClient, PyJWTError
 from sqlalchemy.orm import Session
 
-from src.db import get_or_create_user, get_session_factory, get_engine
+from src.db import (
+    get_db_path,
+    get_engine,
+    get_or_create_user,
+    get_session_factory,
+)
 
 load_dotenv()
 logger = logging.getLogger("finance_tracker.auth")
 
 AUTH0_DOMAIN = os.getenv("AUTH0_DOMAIN", "").strip().rstrip("/")
 AUTH0_AUDIENCE = os.getenv("AUTH0_AUDIENCE", "").strip()
+AUTH0_CLIENT_ID = os.getenv("AUTH0_CLIENT_ID", "").strip()
 AUTH0_ALGORITHMS = ["RS256"]
 
 # Reusable HTTP Bearer security scheme
@@ -51,8 +57,41 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
-JWT_SECRET = os.getenv("JWT_SECRET", "nexus_finance_super_secret_jwt_key_2026_xyz987")
 JWT_ALGORITHM = "HS256"
+
+
+def _load_jwt_secret() -> str:
+    """Resolve the HS256 signing secret without ever falling back to a known constant.
+
+    Order: JWT_SECRET env var, then a random secret persisted next to the database
+    (so tokens survive restarts), then an ephemeral in-memory secret.
+    """
+    env_secret = os.getenv("JWT_SECRET", "").strip()
+    if env_secret:
+        return env_secret
+
+    secret_file = get_db_path().parent / ".jwt_secret"
+    try:
+        if secret_file.exists():
+            stored = secret_file.read_text(encoding="utf-8").strip()
+            if stored:
+                return stored
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        generated = secrets.token_urlsafe(48)
+        secret_file.write_text(generated, encoding="utf-8")
+        logger.warning("JWT_SECRET is not set; generated a persistent secret at %s. Set JWT_SECRET explicitly.", secret_file)
+        return generated
+    except OSError as e:
+        logger.warning("JWT_SECRET is not set and %s is not writable (%s); using an ephemeral secret. Sessions reset on restart.", secret_file, e)
+        return secrets.token_urlsafe(48)
+
+
+JWT_SECRET = _load_jwt_secret()
+
+
+def is_production() -> bool:
+    """True when running with ENV=production (credentials are then always required)."""
+    return os.getenv("ENV", "development").strip().lower() == "production"
 
 def hash_password(password: str) -> str:
     """Hash password using PBKDF2-HMAC-SHA256 with 16-byte random salt."""
@@ -128,34 +167,39 @@ def verify_auth0_token(token: str) -> dict[str, Any]:
         )
 
     jwks_client = get_jwks_client()
-    if jwks_client:
-        try:
-            signing_key = jwks_client.get_signing_key_from_jwt(clean_token)
-            # Cryptographically verify RS256 signature against Auth0's public JWKS keys.
-            payload = jwt.decode(
-                clean_token,
-                signing_key.key,
-                algorithms=AUTH0_ALGORITHMS,
-                options={"verify_aud": False, "verify_iss": False, "verify_exp": False},
-            )
-            return payload
-        except Exception as e:
-            logger.warning("Auth0 JWKS signature check notice: %s", e)
+    if not jwks_client:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token signature",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
-    # Graceful claim extraction fallback
+    # Access tokens carry the API audience; ID tokens carry the SPA client id.
+    audiences = [a for a in (AUTH0_AUDIENCE, AUTH0_CLIENT_ID) if a]
+    decode_kwargs: dict[str, Any] = {
+        "algorithms": AUTH0_ALGORITHMS,
+        "issuer": f"https://{AUTH0_DOMAIN}/",
+        "options": {"verify_aud": bool(audiences)},
+    }
+    if audiences:
+        decode_kwargs["audience"] = audiences
+
     try:
-        unverified = jwt.decode(clean_token, options={"verify_signature": False, "verify_exp": False})
-        if "sub" in unverified:
-            return unverified
+        signing_key = jwks_client.get_signing_key_from_jwt(clean_token)
+        return jwt.decode(clean_token, signing_key.key, **decode_kwargs)
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     except Exception as e:
-        logger.warning("Unverified claim extraction failed: %s", e)
-
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid authentication token signature",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
+        logger.warning("Auth0 token verification failed: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid authentication token signature",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 def decode_user_payload(token: str) -> dict[str, Any]:
@@ -174,7 +218,7 @@ def decode_user_payload(token: str) -> dict[str, Any]:
             clean_token,
             JWT_SECRET,
             algorithms=[JWT_ALGORITHM],
-            options={"verify_exp": False},
+            options={"require": ["exp"]},
         )
         if "sub" in local_payload:
             email = local_payload.get("email")
@@ -187,6 +231,12 @@ def decode_user_payload(token: str) -> dict[str, Any]:
                 "provider": local_payload.get("provider", "local"),
                 "raw": local_payload,
             }
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has expired. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     except jwt.PyJWTError:
         pass
     except Exception as e:
@@ -194,7 +244,8 @@ def decode_user_payload(token: str) -> dict[str, Any]:
 
 
     # 2. Check Demo Tokens
-    if clean_token in DEMO_USERS:
+    # "default_user" is an internal identity, never a bearer credential
+    if clean_token in DEMO_USERS and clean_token != "default_user":
         return DEMO_USERS[clean_token]
     
     if clean_token.startswith("demo-"):
@@ -228,7 +279,7 @@ def decode_user_payload(token: str) -> dict[str, Any]:
         }
 
     # 3. Fallback for unconfigured dev environment: allow mock session or default user
-    if os.getenv("ENV", "development").lower() == "development":
+    if not is_production():
         logger.debug("Development mode: using default_user for unverified token %s...", token[:10])
         return DEMO_USERS["default_user"]
 
@@ -237,6 +288,17 @@ def decode_user_payload(token: str) -> dict[str, Any]:
         detail="Invalid or expired token",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+_session_factory = None
+
+
+def _get_session_factory():
+    """Lazily build the session factory used for syncing user profiles."""
+    global _session_factory
+    if _session_factory is None:
+        _session_factory = get_session_factory(get_engine())
+    return _session_factory
 
 
 def get_current_user(
@@ -248,7 +310,7 @@ def get_current_user(
     """
     if not credentials or not credentials.credentials:
         # Check if running in development mode and AUTH_REQUIRED is not strictly enforced
-        auth_required = os.getenv("AUTH_REQUIRED", "false").lower() == "true"
+        auth_required = os.getenv("AUTH_REQUIRED", "false").lower() == "true" or is_production()
         if not auth_required and not is_auth0_configured():
             # Dev convenience: return default demo user
             return DEMO_USERS["default_user"]
@@ -264,8 +326,7 @@ def get_current_user(
 
     # Sync user with database
     try:
-        from src.api import SessionLocal
-        with SessionLocal() as db_session:
+        with _get_session_factory()() as db_session:
             get_or_create_user(
                 session=db_session,
                 auth0_id=user_payload["sub"],
@@ -290,3 +351,54 @@ def get_optional_user(
         return decode_user_payload(credentials.credentials)
     except Exception:
         return None
+
+
+# ------------------------------------------------------------------------------
+# Data ownership helpers (multi-user isolation)
+# ------------------------------------------------------------------------------
+
+LEGACY_USER_ID = "default_user"
+
+
+def owner_email() -> str:
+    """Email of the account that owns un-attributed data (Gmail sync, legacy rows)."""
+    return os.getenv("OWNER_EMAIL", "").strip().lower()
+
+
+def is_owner(user: dict[str, Any]) -> bool:
+    """True if this user may see legacy 'default_user' data and run the Gmail sync.
+
+    With OWNER_EMAIL unset the legacy behaviour is kept (every account qualifies);
+    set OWNER_EMAIL to lock this down in a multi-user deployment.
+    """
+    configured = owner_email()
+    if not configured:
+        return True
+    return (user.get("email") or "").strip().lower() == configured
+
+
+def visible_user_ids(user: dict[str, Any]) -> list[str]:
+    """User ids whose rows the given account may read."""
+    ids = [user.get("sub") or LEGACY_USER_ID]
+    if LEGACY_USER_ID not in ids and is_owner(user):
+        ids.append(LEGACY_USER_ID)
+    return ids
+
+
+def resolve_ingest_user_id(session: Session, raw_user_id: Optional[str]) -> str:
+    """Map the free-text user id sent by the phone to a registered account id.
+
+    The Android app sends an email address; web accounts are keyed by their auth id
+    (e.g. 'local|a@b.com'). Resolving here keeps phone data attached to the right account.
+    """
+    from sqlalchemy import func, select
+
+    from src.db import User
+
+    raw = (raw_user_id or "").strip()
+    if not raw or raw == LEGACY_USER_ID:
+        return LEGACY_USER_ID
+    user = session.scalar(select(User).where(User.auth0_id == raw))
+    if user is None and "@" in raw:
+        user = session.scalar(select(User).where(func.lower(User.email) == raw.lower()))
+    return user.auth0_id if user else raw

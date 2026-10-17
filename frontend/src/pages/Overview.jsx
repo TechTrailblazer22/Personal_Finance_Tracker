@@ -306,7 +306,7 @@ export default function Overview({ overviewData, onNavigate, onSyncGmail, isSync
                 {recent_transactions.map((tx) => (
                   <tr key={tx.id}>
                     <td style={{ color: '#94a3b8', fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>
-                      {tx.date}
+                      {tx.date}{tx.time ? ` · ${tx.time}` : ''}
                     </td>
                     <td style={{ fontWeight: 600, color: '#f8fafc' }}>
                       {tx.merchant}

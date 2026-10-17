@@ -39,6 +39,9 @@ from src.models import TransactionRecord
 load_dotenv()
 logger = logging.getLogger("finance_tracker.db")
 
+# Minimum gap between last_login_at refreshes, so authenticated reads don't write on every call
+LAST_LOGIN_REFRESH_SECONDS = 300
+
 
 class Base(DeclarativeBase):
     """SQLAlchemy declarative base class."""
@@ -92,6 +95,10 @@ class Transaction(Base):
     sources = Column(String(50), nullable=False, default="email", index=True)  # email, notification, notification, email
     notification_hash = Column(String(64), nullable=True, index=True)
     notification_key = Column(String(120), nullable=True, index=True)
+    # Time of day (HH:MM:SS, Indian time) the message was delivered; the date column stays date-only for SMS
+    txn_time = Column(String(8), nullable=True)
+    # Fingerprint of the SMS *shape* (digits/URLs collapsed); lets "not a transaction" block future look-alikes
+    template_hash = Column(String(32), nullable=True, index=True)
     upi_ref = Column(String(64), nullable=True, index=True)
     confidence = Column(String(10), nullable=False, default="high")  # high, medium, low
     dedup_hash = Column(String(64), nullable=False, unique=True, index=True)
@@ -109,6 +116,29 @@ class Transaction(Base):
         Index("idx_txn_upi_ref", "upi_ref"),
         Index("idx_txn_user_id", "user_id"),
     )
+
+
+class SmsBlockedTemplate(Base):
+    """SMS shapes that must never be imported again.
+
+    user_id is a real account for "this is not a transaction" clicks, or '*' for shapes the LLM judge
+    rejected (ads repeat verbatim, so that verdict is shared). Only a hash is kept, never the message.
+    """
+
+    __tablename__ = "sms_blocked_templates"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False, index=True)
+    template_hash = Column(String(32), nullable=False, index=True)
+    source = Column(String(10), nullable=False)  # user | llm
+    reason = Column(String(120), nullable=True)
+    created_at = Column(
+        DateTime,
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    __table_args__ = (Index("uq_blocked_user_template", "user_id", "template_hash", unique=True),)
 
 
 class Subscription(Base):
@@ -300,6 +330,15 @@ def _migrate_db(engine: Engine) -> None:
                 conn.execute(text("CREATE INDEX IF NOT EXISTS idx_txn_user_id ON transactions (user_id)"))
                 conn.execute(text("UPDATE transactions SET user_id = 'default_user' WHERE user_id IS NULL OR user_id = ''"))
 
+            # Migration: delivery time and SMS template fingerprint
+            if columns and "txn_time" not in columns:
+                logger.info("Migrating transactions table: adding 'txn_time' column...")
+                conn.execute(text("ALTER TABLE transactions ADD COLUMN txn_time VARCHAR(8)"))
+            if columns and "template_hash" not in columns:
+                logger.info("Migrating transactions table: adding 'template_hash' column...")
+                conn.execute(text("ALTER TABLE transactions ADD COLUMN template_hash VARCHAR(32)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_template_hash ON transactions (template_hash)"))
+
             # Migration: user_id for subscriptions
             sub_res = conn.execute(text("PRAGMA table_info(subscriptions)"))
             sub_cols = [row[1] for row in sub_res.fetchall()]
@@ -334,6 +373,19 @@ def _migrate_db(engine: Engine) -> None:
                 logger.info("Migrating users table: adding 'password_hash' column...")
                 conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
 
+            # Migration: the phone app used to store the account email as user_id, while web
+            # accounts are keyed by their auth id. Re-attribute those rows to the real account.
+            existing_tables = {row[0] for row in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))}
+            if "users" in existing_tables:
+                for table in ("transactions", "subscriptions", "bills", "investments"):
+                    if table not in existing_tables:
+                        continue
+                    owner = f"SELECT u.auth0_id FROM users u WHERE lower(u.email) = lower({table}.user_id)"
+                    conn.execute(text(
+                        f"UPDATE {table} SET user_id = ({owner}) "
+                        f"WHERE user_id LIKE '%@%' AND EXISTS ({owner})"
+                    ))
+
             conn.commit()
     except Exception as e:
         logger.warning("Database migration encountered warning: %s", e)
@@ -364,15 +416,28 @@ def get_or_create_user(
     user = session.scalar(stmt)
     now = datetime.now(timezone.utc)
     if user:
-        user.last_login_at = now
+        # Called on every authenticated request: only write when something actually changes
+        dirty = False
+        last_login = user.last_login_at
+        if last_login is not None and last_login.tzinfo is None:
+            last_login = last_login.replace(tzinfo=timezone.utc)
+        if last_login is None or (now - last_login).total_seconds() > LAST_LOGIN_REFRESH_SECONDS:
+            user.last_login_at = now
+            dirty = True
         if email and not user.email:
             user.email = email
+            dirty = True
         if name and not user.name:
             user.name = name
+            dirty = True
         if picture and not user.picture:
             user.picture = picture
+            dirty = True
         if provider and not user.provider:
             user.provider = provider
+            dirty = True
+        if not dirty:
+            return user
     else:
         user = User(
             auth0_id=auth0_id,
@@ -386,6 +451,53 @@ def get_or_create_user(
         session.add(user)
     session.commit()
     return user
+
+
+class SqlVerdictStore:
+    """Blocked-SMS-template lookups for one user, backed by the database.
+
+    Writes are also kept in memory because sessions here run with autoflush off, so a template
+    blocked earlier in the same import batch would otherwise be invisible to later messages.
+    """
+
+    GLOBAL = "*"
+
+    def __init__(self, session: Session, user_id: str) -> None:
+        self.session = session
+        self.user_id = user_id
+        self._pending: dict[str, str] = {}
+
+    def blocked_by(self, template_hash: str) -> Optional[str]:
+        """'user' / 'llm' if this template is blocked for the user, else None."""
+        if template_hash in self._pending:
+            return self._pending[template_hash]
+        row = self.session.scalar(
+            select(SmsBlockedTemplate.source)
+            .where(
+                SmsBlockedTemplate.template_hash == template_hash,
+                SmsBlockedTemplate.user_id.in_([self.user_id, self.GLOBAL]),
+            )
+            .order_by(SmsBlockedTemplate.source.desc())  # 'user' sorts after 'llm'
+            .limit(1)
+        )
+        return row
+
+    def block(self, template_hash: str, source: str, reason: Optional[str] = None) -> None:
+        """Record a template as blocked (idempotent). 'llm' blocks are shared across users."""
+        owner = self.GLOBAL if source == "llm" else self.user_id
+        if self._pending.get(template_hash) == source:
+            return
+        if self.session.scalar(
+            select(SmsBlockedTemplate.id).where(
+                SmsBlockedTemplate.user_id == owner, SmsBlockedTemplate.template_hash == template_hash
+            )
+        ):
+            self._pending[template_hash] = source
+            return
+        self.session.add(
+            SmsBlockedTemplate(user_id=owner, template_hash=template_hash, source=source, reason=(reason or "")[:120])
+        )
+        self._pending[template_hash] = source
 
 
 def get_user_by_auth0_id(session: Session, auth0_id: str) -> Optional[User]:

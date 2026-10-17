@@ -10,8 +10,14 @@ services:
     plan: free
     region: oregon
     envVars:
+      # Secrets are set in the Render dashboard (never committed): API_TOKEN is the shared
+      # token the Android app sends; OWNER_EMAIL is the account that owns legacy/Gmail data.
       - key: API_TOKEN
-        value: finance_tracker_secret_token_12345
+        sync: false
+      - key: OWNER_EMAIL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
       - key: DATABASE_PATH
         value: /app/data/finance.db
       - key: ENV

@@ -1,0 +1,231 @@
+[
+  {
+    "id": 1,
+    "text": "Payein Rs. 200 tak ka cashback abhi! Bas Airtel app se recharge karein: https://i.airtel.in/1_upto200back",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 2,
+    "text": "Dear Cardholder, your payment e-Mandate set at merchant platform with your credit card ending 9619 has been registered with the following details. Merchant: Anthropic, Description: ClaudePro, e-Mandate Limit Amount (INR): 2399.00, Frequency: monthly, Start date: 17/10/2026, End date: 17/10/2046, Si-Hub ID: YhokssZjD1. Please note that you have authorised debit of 2399.00 from your account towards the first Trxn. against this payment e-Mandate. To manage e-Mandate(s), click: https://www.sbicard.com/emandates - SBI Card",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 2399.0,
+      "merchant": "anthropic",
+      "account_last4": "9619",
+      "kind": "mandate"
+    }
+  },
+  {
+    "id": 3,
+    "text": "Dear UPI user A/C X5424 debited by 28.33 on date 17Oct26 trf to Atul Krishna Refno 629054601823 If not u? call-1800111109 for other services-18001234-SBI",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 28.33,
+      "merchant": "atul krishna",
+      "account_last4": "5424",
+      "upi_ref": "629054601823",
+      "date": "2026-10-17"
+    }
+  },
+  {
+    "id": 4,
+    "text": "Come back to better savings! Get 25% OFF on medicines & healthcare + FREE delivery above Rs 500. Use Code CAREGO25 http://1kx.in/PHRMSY/kgZuae *TC Pharmeasy",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 5,
+    "text": "Check your CBC, LFT, KFT and more! Get FLAT Rs. 1400 OFF on Full Body Checkups: https://1xp.io/PHRMSY/0FJken *TC PharmEasy",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 6,
+    "text": "Get Up to Rs. 15,000 Instant Discount at Digi1 Electronics with SBI Credit Card. Min. Trxn.: Rs. 20,000 Max. Discount: Rs. 15,000 per card. Validity: 10th Oct'26 - 12th Nov'26. T&C",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 7,
+    "text": "Get Rs.1,000 Flipkart e-Voucher by doing 2 Trxns. of Min. Rs.10,000 each with your SBI Credit Card ending 9619 between 3 Sep - 2 Oct'26. T&C: https://acl.cc/SBICRD/JbA0qV1X",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 8,
+    "text": "Sent Rs.1.00 From HDFC Bank A/C *6812 To ADITYA BANSAL On 15/10/26 Ref 628812473149 Not You? Call 18002586161/SMS BLOCK UPI to 7308080808",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 1.0,
+      "merchant": "aditya bansal",
+      "account_last4": "6812",
+      "upi_ref": "628812473149",
+      "date": "2026-10-15"
+    }
+  },
+  {
+    "id": 9,
+    "text": "Rs.3,000-10,00,000* Personal loan. -same-day approval. -24-48 hrs disbursal. -flexible EMI. Check your Eligibility: http://pw7.in/PWAALA/3O3vAT -PaisaWaala",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 10,
+    "text": "Dear Customer, your Tata Neu Card with up to Rs.4,00,000* is available. Please confirm your details to proceed.. https://tinyurl.com/2ksd58dm T&C -ProCreD",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 11,
+    "text": "Don't lose your approved Rs.40,000. Your application is pending & may expire soon. Finish in 2 mins & get funds fast. http://go3.in/CSTPAY/HPmdLg T&C -CASH2U",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 12,
+    "text": "Reminder! Claim Rs.2,750 Voucher with Lifetime FREE PIXEL Credit Card Today: https://1.hdfc.bank.in/HDFCBK/s/amY8PEnn T&C HDFC Bank",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 13,
+    "text": "Your plan Rs 666_70D_1.5GB/D for Jio Number 7067754166 has expired on 08-Oct-26 19:13 Hrs. You have already recharged with Rs 799_84D_1.5GB/D plan, which will automatically get activated to ensure uninterrupted Jio services. To view your current and upcoming plan details, click http://tiny.jio.com/dmyjioplans Dial 1991, to know your current balance, validity, plan details and for exciting recharge plans.",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 14,
+    "text": "FLAT Rs 1,400 OFF! Get 98 tests incl. CBC, Thyroid, Vit D & B12 in a Full Body Checkup for just Rs 1,999. Book now: https://1xp.io/PHRMSY/0E16Zm *TC PharmEasy",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 15,
+    "text": "Congratulations! Automatic payment of Rs.4,243.28 for Furlenco has been setup successfully - Paytm",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 4243.28,
+      "merchant": "furlenco",
+      "kind": "mandate"
+    }
+  },
+  {
+    "id": 16,
+    "text": "Your Jio no. 7067754166 plan is expiring soon. Recharge with Rs. 899 for Unlimited 5G, voice, 2 GB/day data for 90 Days + JioHotstar mobile & Pro Google Gemini. T&C Apply. www.jio.com/r/EFCEn5j4y",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 17,
+    "text": "Recharge Successful ! Plan Name : 799.0 Jio Number : 7067754166 Entitlement : Benefits: Unlimited data - 126GB(1.5GB/Day 4G/5G Data), Unlimited Voice, 100 SMS/Day & Subscription to Jio Apps. Validity - 84 Days Transaction ID : HGAMP078260459900199 View plan details - http://tiny.jio.com/dmyjioplans You can check usage details for this recharge by clicking http://tiny.jio.com/dviewstatmnt Share your recent recharge experience with us - https://www.jio.com/selfcare/survey/?uid=686353e0-9c75-416f-8e90-712983f1d6e6&lang=en&source=JIO.COM&custid=HGAMP078260459900199",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 799.0,
+      "merchant": "jio",
+      "upi_ref": "HGAMP078260459900199",
+      "kind": "recharge"
+    }
+  },
+  {
+    "id": 18,
+    "text": "Your AU Bank Life time free Credit Card with up to Rs.4,00,000* limit is ready. Complete verification now: http://pu1.in/PRCDRO/cqVqTl -ProCred",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 19,
+    "text": "Same-Day Credit! Get up to Rs.1,00,000 in your bank today. Apply now: http://go3.in/MMYBZR/3hJf83 - My Money Bazaar",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 20,
+    "text": "Festival of Electronics is here! Celebrate with up to Rs.20000 Assured Exchange Bonus*, Flat 50% OFF* on 2nd Product & up to Rs.30000 Discount* on leading Bank Cards & Consumer Loans. Shop at Reliance Digital/My Jio Store today. *T&C",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 21,
+    "text": "E-statement of SBI Credit Card ending XX19 dated 05/10/2026 has been mailed. If not received, SMS ENRS to 5676791. Total Amt Due Rs 430; Min Amt Due Rs 200; Payable by 25/10/2026. Click https://sbicard.com/quickpaynet to pay your bill",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 22,
+    "text": "Welcome Bonus Get 10% cashback up to Rs.50 on your first load of min Rs.100 on HDFC Bank Digital Rupee app. Load: https://1.hdfc.bank.in/HDFCBK/s/Wl6NweBJ T&C",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 23,
+    "text": "THE DETAILS ARE OUT 2026 Most Profitable IPO Dove Soft Ltd Here's what to know Buy Band Rs104 - Rs111 Listing Rs120+* Check now: https://lponews.com lpo newz",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 24,
+    "text": "Your Loan A/c *0047 Credited for Rs:50000.00 on 01-10-2026 22:43:23 by BRANCH Avl Bal Rs:675110.00. Don't share Card PIN/CVV -Union Bank of India",
+    "is_transaction": true,
+    "expected": {
+      "type": "credit",
+      "amount": 50000.0,
+      "merchant": "union bank of india",
+      "account_last4": "0047",
+      "date": "2026-10-01"
+    }
+  },
+  {
+    "id": 25,
+    "text": "Dear 70677XX, Rs.2,000 to Rs.1,00,000* loan can be credited to your Bank 25.09.2026. Check if you qualify: http://hu3.in/SCALEF/3VvKh4 -SCALEUP",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 26,
+    "text": "Your next favourite pair awaits @ Bata! Explore our new arrivals and Use 250 Bonus points on Rs. 1000 Bill @store or bit.ly/4AmODHM till 27 Sep. TnC",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 27,
+    "text": "Ready to CLiQ? On Tata CLiQ Fashion, get UP TO 50% OFF on U.S. Polo Assn & more + Rs. 500 OFF* with FLAT500: https://d.sfmsg.co/MYCLIQ/pTFJ-e4xj",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 28,
+    "text": "Dear UPI user A/C X5424 debited by 95.00 on date 18Sep26 trf to UNICARE PHARMACY Refno 626196894547 If not u? call-1800111109 for other services-18001234-SBI",
+    "is_transaction": true,
+    "expected": {
+      "type": "debit",
+      "amount": 95.0,
+      "merchant": "unicare pharmacy",
+      "account_last4": "5424",
+      "upi_ref": "626196894547",
+      "date": "2026-09-18"
+    }
+  },
+  {
+    "id": 29,
+    "text": "THE BUZZ IS BUILDING in Cropster Agro Ltd, Entry Price Rs 3.19 Make It Your Next Pick for Target Rs 15 Get it now from Your Registered Broker KAPIL DEV",
+    "is_transaction": false,
+    "expected": null
+  },
+  {
+    "id": 30,
+    "text": "Dear GPQXXXXX8L IPO ESDS Software Solution Limited : App no 2400024040846398 for Rs 14586.00 received. Refer your registered email id for details- NSEIL",
+    "is_transaction": true,
+    "expected": {
+      "type": "investment",
+      "amount": 14586.0,
+      "merchant": "esds software solution limited",
+      "kind": "ipo"
+    }
+  }
+]

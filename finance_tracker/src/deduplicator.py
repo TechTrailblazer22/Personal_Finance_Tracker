@@ -206,6 +206,7 @@ def find_matching_transaction(
     record: TransactionRecord,
     window_minutes: int = 10,
     merchant_sim_threshold: float = 0.6,
+    user_id: Optional[str] = None,
 ) -> Optional[Transaction]:
     """Search for an existing transaction that matches the incoming record.
 
@@ -214,6 +215,9 @@ def find_matching_transaction(
     2. Type (exact: debit, credit, etc.)
     3. Time window (+/- window_minutes)
     4. (UPI reference number OR Account last 4 OR Merchant similarity)
+
+    When user_id is given, only that user's rows are candidates, so two accounts that
+    happen to pay the same amount at the same time are never merged.
     """
     # 1. Match candidates by exact type and amount
     stmt = (
@@ -221,6 +225,8 @@ def find_matching_transaction(
         .where(Transaction.type == record.type)
         .order_by(Transaction.id.desc())
     )
+    if user_id is not None:
+        stmt = stmt.where(Transaction.user_id == user_id)
     candidates = session.scalars(stmt).all()
 
     # Resolve timestamp for incoming record
@@ -342,6 +348,7 @@ def deduplicate_and_save(
         session=session,
         record=record,
         window_minutes=window_minutes,
+        user_id=user_id,
     )
 
     if match:

@@ -9,6 +9,7 @@ Endpoints:
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -25,7 +26,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -36,7 +37,10 @@ from src.auth import (
     get_optional_user,
     hash_password,
     is_auth0_configured,
+    is_owner,
+    resolve_ingest_user_id,
     verify_password,
+    visible_user_ids,
 )
 from src.parsers.statement_parser import BankStatementParser, get_sample_csv_template
 from src.deduplicator import deduplicate_and_save
@@ -45,6 +49,7 @@ from src.db import (
     Investment,
     ProcessedEmail,
     ProcessedNotification,
+    SqlVerdictStore,
     Subscription,
     Transaction,
     User,
@@ -64,6 +69,7 @@ from src.llm_fallback import OllamaFallbackParser
 from src.models import TransactionRecord
 from src.notifier import Notifier
 from src.parsers.notifications.registry import NotificationParserRegistry
+from src.parsers.sms_rules import IST
 from src.parsers.sms_verifier import SmsVerifier
 
 load_dotenv()
@@ -252,8 +258,14 @@ def receive_notification(
     notif_key = (payload.notification_key or "").strip()
     device_id = (payload.device_id or "").strip()
 
+    # Resolve the phone's free-text user id (an email) to the registered account id
+    ingest_user_id = resolve_ingest_user_id(session, payload.user_id)
+
     # 1. Compute SHA-256 idempotency hash: (package_name + notification_key + text)
+    # Non-legacy users are salted so identical alerts from two accounts never collide.
     idempotency_raw = f"{pkg}|{notif_key}|{raw_text or title}"
+    if ingest_user_id != "default_user":
+        idempotency_raw += f"|{ingest_user_id}"
     notif_hash = hashlib.sha256(idempotency_raw.encode("utf-8")).hexdigest()
 
     # 2. Idempotency Check: Drop repeated identical notifications
@@ -355,7 +367,7 @@ def receive_notification(
 
     # 8. Persist to Database with Cross-Source Deduplication
     try:
-        record.user_id = (payload.user_id or "default_user").strip()
+        record.user_id = ingest_user_id
         if not record.extra_details:
             record.extra_details = {}
         record.extra_details["notification_key"] = notif_key
@@ -363,9 +375,9 @@ def receive_notification(
 
         txn, is_merged = deduplicate_and_save(session, record, user_id=record.user_id)
         if record.type == "bill":
-            save_bill_from_record(session, record)
+            save_bill_from_record(session, record, user_id=record.user_id)
         elif record.type == "investment":
-            save_investment_from_record(session, record)
+            save_investment_from_record(session, record, user_id=record.user_id)
 
         record_processed_notification(
             session=session,
@@ -481,6 +493,62 @@ def _format_date_info(date_str: str) -> dict[str, str]:
     }
 
 
+def _display_when(r: Transaction) -> tuple[str, Optional[str]]:
+    """(display date, 'HH:MM' or None) in Indian time.
+
+    SMS rows carry an explicit txn_time. Notification rows store a UTC timestamp in `date`, which is
+    converted so date and time agree. Email, statement and manual rows are date-only: no time.
+    """
+    dt_info = _format_date_info(r.date)
+    if r.txn_time:
+        return dt_info["date"], r.txn_time[:5]
+    raw = (r.date or "").replace("Z", "").split("+")[0]
+    if "T" in raw or " " in raw:
+        try:
+            parsed = datetime.strptime(raw[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            local = parsed.astimezone(IST)
+            return local.strftime("%Y-%m-%d"), local.strftime("%H:%M")
+        except ValueError:
+            pass
+    return dt_info["date"], None
+
+
+def _txn_to_item(r: Transaction) -> dict[str, Any]:
+    """Serialize a Transaction row into the dict shape the web app consumes."""
+    dt_info = _format_date_info(r.date)
+    display_date, display_time = _display_when(r)
+    return {
+        "id": r.id,
+        "date": r.date,
+        "display_date": display_date,
+        "time": display_time,
+        "datetime": f"{display_date} {display_time}" if display_time else dt_info["datetime"],
+        "month_key": dt_info["month_key"],
+        "month_label": dt_info["month_label"],
+        "week_key": dt_info["week_key"],
+        "week_label": dt_info["week_label"],
+        "amount": float(r.amount),
+        "currency": r.currency or "INR",
+        "type": r.type,
+        "merchant": r.merchant,
+        "category": r.category or "Other",
+        "account_last4": r.account_last4 or "----",
+        "source": r.source or "email",
+        "sources": r.sources or r.source or "email",
+        "source_badge": _format_source_badge(r.sources or r.source),
+        "upi_ref": r.upi_ref or "----",
+        "confidence": r.confidence or "high",
+    }
+
+
+def _get_owned_row(session: Session, model: Any, row_id: int, current_user: dict) -> Any:
+    """Load a row by id, hiding it (404) unless it belongs to the caller."""
+    row = session.get(model, row_id)
+    if not row or row.user_id not in visible_user_ids(current_user):
+        raise HTTPException(status_code=404, detail="Record not found")
+    return row
+
+
 def _format_source_badge(sources_val: Optional[str]) -> str:
     s = str(sources_val or "").lower()
     if "statement" in s:
@@ -554,9 +622,15 @@ def _get_listener_health_dict(session: Session) -> dict[str, Any]:
 
 
 @app.get("/api/health", tags=["Frontend API"])
-def api_health(session: Session = Depends(get_db_session)) -> dict[str, Any]:
-    """Extended health endpoint with system statistics."""
-    tx_count = session.scalar(select(func.count(Transaction.id))) or 0
+def api_health(
+    session: Session = Depends(get_db_session),
+    current_user: Optional[dict] = Depends(get_optional_user),
+) -> dict[str, Any]:
+    """Extended health endpoint with system statistics (scoped to the caller when signed in)."""
+    tx_stmt = select(func.count(Transaction.id))
+    if current_user:
+        tx_stmt = tx_stmt.where(Transaction.user_id.in_(visible_user_ids(current_user)))
+    tx_count = session.scalar(tx_stmt) or 0
     em_count = session.scalar(select(func.count(ProcessedEmail.id))) or 0
     pn_count = session.scalar(select(func.count(ProcessedNotification.id))) or 0
     listener = _get_listener_health_dict(session)
@@ -594,7 +668,7 @@ def api_seed_sample_data(
         {
             "amount": 420.0,
             "merchant": "Swiggy",
-            "category": "Food & Dining",
+            "category": "Food",
             "type": "debit",
             "source": "notification",
             "sources": "notification",
@@ -614,7 +688,7 @@ def api_seed_sample_data(
         {
             "amount": 250.0,
             "merchant": "Chai Point",
-            "category": "Food & Dining",
+            "category": "Food",
             "type": "debit",
             "source": "notification",
             "sources": "notification",
@@ -624,7 +698,7 @@ def api_seed_sample_data(
         {
             "amount": 340.0,
             "merchant": "Uber",
-            "category": "Transportation",
+            "category": "Travel",
             "type": "debit",
             "source": "notification",
             "sources": "notification",
@@ -634,7 +708,7 @@ def api_seed_sample_data(
         {
             "amount": 45000.0,
             "merchant": "Tech Corp Salary",
-            "category": "Income",
+            "category": "Other",
             "type": "credit",
             "source": "email",
             "sources": "email",
@@ -861,7 +935,7 @@ def api_get_transactions(
     q: Optional[str] = Query(None, description="Search term for merchant, category, or UPI ref"),
     category: Optional[str] = Query(None, description="Filter by category"),
     type: Optional[str] = Query(None, description="Filter by transaction type"),
-    source: Optional[str] = Query(None, description="Filter by source (email, notification, both, all)"),
+    source: Optional[str] = Query(None, description="Filter by source (email, notification, both, statement, all)"),
     month: Optional[str] = Query(None, description="Filter by month key YYYY-MM"),
     week: Optional[str] = Query(None, description="Filter by week key YYYY-Wxx"),
     limit: int = Query(100, ge=1, le=1000),
@@ -870,87 +944,53 @@ def api_get_transactions(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Query transactions with comprehensive filtering, sorting, and user data isolation."""
-    user_id = current_user.get("sub", "default_user")
-    stmt = (
-        select(Transaction)
-        .where(Transaction.user_id.in_([user_id, "default_user"]))
-        .order_by(Transaction.date.desc(), Transaction.id.desc())
-    )
-    records = list(session.scalars(stmt).all())
+    filters: list[Any] = [Transaction.user_id.in_(visible_user_ids(current_user))]
 
-    items = []
-    for r in records:
-        dt_info = _format_date_info(r.date)
-        badge = _format_source_badge(r.sources or r.source)
+    if q:
+        filters.append(or_(
+            Transaction.merchant.icontains(q, autoescape=True),
+            Transaction.category.icontains(q, autoescape=True),
+            cast(Transaction.amount, String).icontains(q, autoescape=True),
+            Transaction.upi_ref.icontains(q, autoescape=True),
+            Transaction.account_last4.icontains(q, autoescape=True),
+        ))
 
-        item = {
-            "id": r.id,
-            "date": r.date,
-            "display_date": dt_info["date"],
-            "datetime": dt_info["datetime"],
-            "month_key": dt_info["month_key"],
-            "month_label": dt_info["month_label"],
-            "week_key": dt_info["week_key"],
-            "week_label": dt_info["week_label"],
-            "amount": float(r.amount),
-            "currency": r.currency or "INR",
-            "type": r.type,
-            "merchant": r.merchant,
-            "category": r.category or "Other",
-            "account_last4": r.account_last4 or "----",
-            "source": r.source or "email",
-            "sources": r.sources or r.source or "email",
-            "source_badge": badge,
-            "upi_ref": r.upi_ref or "----",
-            "confidence": r.confidence or "high",
-        }
+    if category and category.lower() != "all":
+        filters.append(func.lower(Transaction.category) == category.lower())
 
-        # Apply search and filters
-        if q:
-            ql = q.lower()
-            if (
-                ql not in item["merchant"].lower()
-                and ql not in item["category"].lower()
-                and ql not in str(item["amount"])
-                and ql not in item["upi_ref"].lower()
-                and ql not in item["account_last4"].lower()
-            ):
-                continue
+    if type and type.lower() != "all":
+        filters.append(func.lower(Transaction.type) == type.lower())
 
-        if category and category.lower() != "all":
-            if item["category"].lower() != category.lower():
-                continue
+    if source and source.lower() != "all":
+        src_l = source.lower()
+        sources_col = func.lower(func.coalesce(func.nullif(Transaction.sources, ""), Transaction.source, "email"))
+        if src_l == "both":
+            filters.append(or_(
+                sources_col.contains("both"),
+                (sources_col.contains("email") & sources_col.contains("notification")),
+            ))
+        else:
+            filters.append(sources_col.contains(src_l, autoescape=True))
 
-        if type and type.lower() != "all":
-            if item["type"].lower() != type.lower():
-                continue
+    if month and month.lower() != "all":
+        filters.append(Transaction.date.startswith(month, autoescape=True))
 
-        if source and source.lower() != "all":
-            src_l = source.lower()
-            sources_val = item["sources"].lower()
-            if src_l == "email" and "email" not in sources_val:
-                continue
-            elif src_l == "notification" and "notification" not in sources_val:
-                continue
-            elif src_l == "both" and ("both" not in sources_val and ("email" not in sources_val or "notification" not in sources_val)):
-                continue
+    ordered = select(Transaction).where(*filters).order_by(Transaction.date.desc(), Transaction.id.desc())
 
-        if month and month.lower() != "all" and item["month_key"] != month:
-            continue
-
-        if week and week.lower() != "all" and item["week_key"] != week:
-            continue
-
-        items.append(item)
-
-    total = len(items)
-    paged_items = items[offset : offset + limit]
+    if week and week.lower() != "all":
+        # Week keys are derived (%W) rather than stored, so this one filter runs in Python
+        rows = [r for r in session.scalars(ordered).all() if _format_date_info(r.date)["week_key"] == week]
+        total = len(rows)
+        page = rows[offset : offset + limit]
+    else:
+        total = session.scalar(select(func.count(Transaction.id)).where(*filters)) or 0
+        page = list(session.scalars(ordered.limit(limit).offset(offset)).all())
 
     return {
         "total": total,
         "offset": offset,
         "limit": limit,
-        "items": paged_items,
+        "items": [_txn_to_item(r) for r in page],
         "categories": VALID_CATEGORIES,
     }
 
@@ -967,9 +1007,7 @@ def api_update_transaction_category(
     if new_cat not in VALID_CATEGORIES and new_cat != "Other":
         raise HTTPException(status_code=400, detail=f"Invalid category: {new_cat}")
 
-    txn = session.get(Transaction, txn_id)
-    if not txn:
-        raise HTTPException(status_code=404, detail="Transaction not found")
+    txn = _get_owned_row(session, Transaction, txn_id, current_user)
 
     txn.category = new_cat
     session.commit()
@@ -980,6 +1018,44 @@ def api_update_transaction_category(
         "category": txn.category,
         "merchant": txn.merchant,
     }
+
+
+@app.post("/api/transactions/{txn_id}/not-a-transaction", tags=["Frontend API"])
+def api_mark_not_a_transaction(
+    txn_id: int,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Delete a wrongly imported row and remember its SMS shape so look-alikes are never imported again."""
+    txn = _get_owned_row(session, Transaction, txn_id, current_user)
+    blocked = False
+    if txn.template_hash:
+        SqlVerdictStore(session, current_user.get("sub", "default_user")).block(
+            txn.template_hash, "user", "marked not a transaction"
+        )
+        blocked = True
+    session.delete(txn)
+    session.commit()
+    return {"status": "success", "id": txn_id, "template_blocked": blocked}
+
+
+@app.delete("/api/transactions/imported/sms", tags=["Frontend API"])
+def api_clear_sms_imports(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Remove every SMS-imported transaction of the caller so a fresh import can run with the current rules.
+
+    Raw SMS text is never stored, so existing rows cannot be re-evaluated in place.
+    """
+    result = session.execute(
+        delete(Transaction).where(
+            Transaction.user_id == current_user.get("sub", "default_user"),
+            Transaction.source == "sms",
+        )
+    )
+    session.commit()
+    return {"status": "success", "removed": result.rowcount or 0}
 
 
 # ------------------------------------------------------------------------------
@@ -1096,7 +1172,7 @@ def api_analytics_overview(
 ) -> dict[str, Any]:
     """Compute dashboard overview statistics, trends, and category distribution."""
     user_id = current_user.get("sub", "default_user")
-    stmt = select(Transaction).where(Transaction.user_id.in_([user_id, "default_user"])).order_by(Transaction.date.desc())
+    stmt = select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))).order_by(Transaction.date.desc())
     records = list(session.scalars(stmt).all())
 
     now_utc = datetime.now(timezone.utc)
@@ -1185,6 +1261,7 @@ def api_analytics_overview(
             recent_items.append({
                 "id": r.id,
                 "date": dt_info["date"],
+                "time": _display_when(r)[1],
                 "amount": amt,
                 "type": r.type,
                 "merchant": r.merchant,
@@ -1203,7 +1280,10 @@ def api_analytics_overview(
             display_month_inflow = monthly_map[latest_key]["income"]
 
     pending_bills_count = session.scalar(
-        select(func.count(Bill.id)).where(Bill.status == "pending")
+        select(func.count(Bill.id)).where(
+            Bill.status == "pending",
+            Bill.user_id.in_(visible_user_ids(current_user)),
+        )
     ) or 0
 
     # Format category breakdown
@@ -1259,7 +1339,7 @@ def api_analytics_spending(
     user_id = current_user.get("sub", "default_user")
     stmt = (
         select(Transaction)
-        .where(Transaction.user_id.in_([user_id, "default_user"]))
+        .where(Transaction.user_id.in_(visible_user_ids(current_user)))
         .order_by(Transaction.date.asc())
     )
     records = list(session.scalars(stmt).all())
@@ -1421,6 +1501,9 @@ _SMS_MERCHANT_RE = re.compile(
 )
 
 
+MAX_LLM_JUDGE_CALLS_PER_IMPORT = 10
+
+
 @app.post("/sms/bulk", tags=["Mobile Import"])
 @app.post("/api/sms/bulk", tags=["Mobile Import"])
 def api_sms_bulk_import(
@@ -1433,7 +1516,7 @@ def api_sms_bulk_import(
     Parses SMS body for financial amounts and merchants, categorizes, deduplicates,
     and persists parsed transactions. Raw SMS text is NEVER stored.
     """
-    user_id = (payload.user_id or "default_user").strip()
+    user_id = resolve_ingest_user_id(session, payload.user_id)
     total = len(payload.messages)
     imported = 0
     duplicates = 0
@@ -1441,17 +1524,31 @@ def api_sms_bulk_import(
 
     seen_hashes: set[str] = set()
     pending_txns: list[Transaction] = []
+    reasons: Counter[str] = Counter()
+    llm_calls = 0
+
+    # Templates the user (or the LLM judge) already rejected are skipped without re-evaluation
+    verdicts = SqlVerdictStore(session, user_id)
 
     for msg in payload.messages:
         try:
             body = (msg.body or "").strip()
             sender = (msg.sender or "").strip()
 
-            # Smart classification: filters cashback ads, scratch cards, loan spam,
-            # and disambiguates phone numbers from payment amounts and UPI refs
-            classification = sms_verifier.classify_sms(text=body, sender=sender, use_llm=True)
+            # Evidence-based classification: only confirmed money movement is accepted. The LLM judge is
+            # consulted for a few unrecognised shapes per request so a slow provider cannot stall the import.
+            classification = sms_verifier.classify_sms(
+                text=body,
+                sender=sender,
+                use_llm=llm_calls < MAX_LLM_JUDGE_CALLS_PER_IMPORT,
+                received_at=msg.received_at,
+                verdicts=verdicts,
+            )
+            if classification.used_llm:
+                llm_calls += 1
             if not classification.accepted or not classification.amount or classification.amount <= 0:
                 ignored += 1
+                reasons[(classification.rejection_reason or "rejected").split(":")[0]] += 1
                 continue
 
             amount = classification.amount
@@ -1501,6 +1598,8 @@ def api_sms_bulk_import(
                 upi_ref=upi_ref,
                 confidence=confidence,
                 dedup_hash=dedup_h,
+                txn_time=classification.time,
+                template_hash=classification.template_hash,
             )
             pending_txns.append(txn)
 
@@ -1510,12 +1609,22 @@ def api_sms_bulk_import(
 
 
     # Safe insert with savepoint nesting: prevents any duplicate/constraint from breaking the whole batch
+    imported_items: list[dict[str, Any]] = []
     for txn in pending_txns:
         try:
             with session.begin_nested():
                 session.add(txn)
                 session.flush()
             imported += 1
+            imported_items.append({
+                "id": txn.id,
+                "date": txn.date,
+                "time": txn.txn_time[:5] if txn.txn_time else None,
+                "amount": txn.amount,
+                "type": txn.type,
+                "merchant": txn.merchant,
+                "category": txn.category,
+            })
         except IntegrityError:
             duplicates += 1
         except Exception as insert_err:
@@ -1539,7 +1648,9 @@ def api_sms_bulk_import(
         "imported": imported,
         "duplicates": duplicates,
         "ignored": ignored,
-        "message": f"Successfully imported {imported} transactions ({duplicates} duplicates skipped, {ignored} non-financial skipped).",
+        "reasons": dict(reasons.most_common()),
+        "items": imported_items,
+        "message": f"Successfully imported {imported} transactions ({duplicates} duplicates skipped, {ignored} non-payment messages skipped).",
     }
 
 
@@ -1554,7 +1665,7 @@ def api_analytics_channels(
     "see monthly and weekly records of gmails and notifications individually."
     """
     user_id = current_user.get("sub", "default_user")
-    stmt = select(Transaction).where(Transaction.user_id.in_([user_id, "default_user"])).order_by(Transaction.date.desc())
+    stmt = select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))).order_by(Transaction.date.desc())
     records = list(session.scalars(stmt).all())
 
     months_dict: dict[str, dict[str, Any]] = {}
@@ -1692,7 +1803,7 @@ def api_get_subscriptions(
     user_id = current_user.get("sub", "default_user")
     stmt = (
         select(Subscription)
-        .where(Subscription.user_id.in_([user_id, "default_user"]))
+        .where(Subscription.user_id.in_(visible_user_ids(current_user)))
         .order_by(Subscription.amount.desc())
     )
     records = list(session.scalars(stmt).all())
@@ -1730,7 +1841,7 @@ def api_get_bills(
     user_id = current_user.get("sub", "default_user")
     stmt = (
         select(Bill)
-        .where(Bill.user_id.in_([user_id, "default_user"]))
+        .where(Bill.user_id.in_(visible_user_ids(current_user)))
         .order_by(Bill.due_date.asc())
     )
     records = list(session.scalars(stmt).all())
@@ -1766,9 +1877,7 @@ def api_mark_bill_paid(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Mark a pending bill as paid."""
-    bill = session.get(Bill, bill_id)
-    if not bill:
-        raise HTTPException(status_code=404, detail="Bill not found")
+    bill = _get_owned_row(session, Bill, bill_id, current_user)
 
     bill.status = "paid"
     bill.paid_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1786,7 +1895,7 @@ def api_get_investments(
     user_id = current_user.get("sub", "default_user")
     stmt = (
         select(Investment)
-        .where(Investment.user_id.in_([user_id, "default_user"]))
+        .where(Investment.user_id.in_(visible_user_ids(current_user)))
         .order_by(Investment.date.desc())
     )
     records = list(session.scalars(stmt).all())
@@ -1820,7 +1929,7 @@ def api_get_insights(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Generate financial insights and detect category spend anomalies."""
-    engine_inst = InsightsEngine(session)
+    engine_inst = InsightsEngine(session, user_ids=visible_user_ids(current_user))
     category_spends = engine_inst.get_monthly_spend_by_category()
 
     anomalies = []
@@ -1847,10 +1956,18 @@ def api_get_insights(
 def api_sync_gmail(
     current_user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Trigger one-click Gmail fetch, parse, and ingest pipeline."""
+    """Trigger one-click Gmail fetch, parse, and ingest pipeline.
+
+    The server holds a single Gmail OAuth token, so only the owner account may run it.
+    """
+    if not is_owner(current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Gmail sync is only available to the account that owns the connected mailbox.",
+        )
     try:
         from src.sync import run_sync
-        new_records = run_sync(max_emails=50)
+        new_records = run_sync(max_emails=50, user_id=current_user.get("sub", "default_user"))
         return {
             "status": "success",
             "new_records_count": len(new_records),
@@ -1861,12 +1978,77 @@ def api_sync_gmail(
         raise HTTPException(status_code=500, detail=f"Sync error: {str(e)}")
 
 
+# Columns exposed to the AI chat. user_id and dedup/notification internals are deliberately omitted.
+_CHAT_VIEW_COLUMNS = {
+    "transactions": "id, date, amount, currency, type, merchant, account_last4, category, source, sources, upi_ref, confidence",
+    "bills": "id, biller_name, amount_due, minimum_due, due_date, status, account_last4, paid_date",
+    "subscriptions": "id, merchant, amount, currency, frequency, last_charge_date, next_expected_date, category, is_active, previous_amount, price_hike_detected",
+    "investments": "id, date, institution, investment_type, amount, units, nav, folio_or_account, status",
+}
+_CHAT_MAX_ROWS = 500
+_CHAT_MAX_VM_STEPS = 5_000_000
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def run_sandboxed_query(sql_query: str, user_ids: list[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Execute model-written SQL safely.
+
+    Defence in depth: a read-only connection, temp views that shadow the real tables with
+    per-user filtered column subsets, an authorizer that only lets SQL read those views,
+    and an instruction budget so a pathological query cannot hang the server.
+    """
+    db_uri = get_db_path().resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(db_uri, uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        id_list = ", ".join(_sql_literal(u) for u in user_ids) or "''"
+        for table, columns in _CHAT_VIEW_COLUMNS.items():
+            conn.execute(
+                f"CREATE TEMP VIEW {table} AS SELECT {columns} FROM main.{table} "
+                f"WHERE user_id IN ({id_list})"
+            )
+
+        views = set(_CHAT_VIEW_COLUMNS)
+
+        def authorizer(action: int, arg1: Any, arg2: Any, dbname: Any, source: Any) -> int:
+            if action in (sqlite3.SQLITE_SELECT, sqlite3.SQLITE_RECURSIVE):
+                return sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_FUNCTION:
+                return sqlite3.SQLITE_DENY if str(arg2).lower() in ("load_extension",) else sqlite3.SQLITE_OK
+            if action == sqlite3.SQLITE_READ:
+                # Reads issued from inside our views are fine; direct SQL may only touch the views
+                if source is not None:
+                    return sqlite3.SQLITE_OK
+                if dbname == "temp" and str(arg1) in views:
+                    return sqlite3.SQLITE_OK
+            return sqlite3.SQLITE_DENY
+
+        conn.set_authorizer(authorizer)
+        steps = {"n": 0}
+
+        def budget() -> int:
+            steps["n"] += 1000
+            return 1 if steps["n"] > _CHAT_MAX_VM_STEPS else 0
+
+        conn.set_progress_handler(budget, 1000)
+
+        cur = conn.execute(sql_query)
+        col_names = [d[0] for d in cur.description] if cur.description else []
+        rows = [dict(r) for r in cur.fetchmany(_CHAT_MAX_ROWS)]
+        return col_names, rows
+    finally:
+        conn.close()
+
+
 @app.post("/api/chat", tags=["Frontend API"])
 def api_financial_chat(
     payload: ChatQueryRequest,
     current_user: dict = Depends(get_current_user),
 ) -> dict[str, Any]:
-    """Read-only AI Assistant over personal finance SQLite database."""
+    """Read-only AI Assistant over the caller's personal finance data."""
     user_query = payload.query.strip()
     if not user_query:
         raise HTTPException(status_code=400, detail="Query cannot be empty")
@@ -1895,7 +2077,7 @@ def api_financial_chat(
             if resp.status_code == 200:
                 cand = resp.json().get("response", "").strip()
                 cand = re.sub(r"```(?:sql)?", "", cand).replace("```", "").strip()
-                if cand.lower().startswith("select"):
+                if cand.lower().startswith(("select", "with")):
                     sql_query = cand
         except Exception:
             sql_query = None
@@ -1919,10 +2101,9 @@ def api_financial_chat(
         else:
             sql_query = "SELECT date, amount, merchant, category, type, sources FROM transactions ORDER BY date DESC LIMIT 10"
 
-    forbidden_keywords = ["drop", "delete", "insert", "update", "alter", "create", "truncate", "replace", "grant", ";"]
-    is_safe = sql_query.lower().startswith("select") and not any(bad in sql_query.lower() for bad in forbidden_keywords)
-
-    if not is_safe:
+    # Structural pre-check; the sandbox below is what actually enforces read-only, user-scoped access
+    stripped = sql_query.strip().rstrip(";").strip()
+    if not stripped.lower().startswith(("select", "with")) or ";" in stripped:
         return {
             "answer": "For security and privacy reasons, only read-only SELECT queries are permitted.",
             "sql": None,
@@ -1931,32 +2112,24 @@ def api_financial_chat(
         }
 
     try:
-        conn = sqlite3.connect(get_db_path())
-        conn.row_factory = sqlite3.Row
-        cur = conn.cursor()
-        cur.execute(sql_query)
-        col_names = [d[0] for d in cur.description] if cur.description else []
-        raw_rows = cur.fetchall()
-        rows = [dict(r) for r in raw_rows]
-        conn.close()
-
+        col_names, rows = run_sandboxed_query(stripped, visible_user_ids(current_user))
         count = len(rows)
         if count == 0:
-            answer = f"No matching financial records found for your query."
+            answer = "No matching financial records found for your query."
         else:
             answer = f"Found {count} matching record{'s' if count != 1 else ''}."
 
         return {
             "answer": answer,
-            "sql": sql_query,
+            "sql": stripped,
             "columns": col_names,
             "rows": rows,
         }
     except Exception as err:
+        logger.info("Rejected or failed chat SQL (%s): %s", err, stripped[:120])
         return {
-            "answer": f"Could not execute SQL query: {str(err)}",
-            "sql": sql_query,
+            "answer": "That query could not be run. Only read-only questions about your own transactions, bills, subscriptions and investments are supported.",
+            "sql": stripped,
             "columns": [],
             "rows": [],
         }
-

@@ -78,15 +78,28 @@ class InvestmentSummary:
 class InsightsEngine:
     """Computes financial analytics, anomaly detection, and periodic summaries."""
 
-    def __init__(self, session: Optional[Session] = None) -> None:
+    def __init__(
+        self,
+        session: Optional[Session] = None,
+        user_ids: Optional[list[str]] = None,
+    ) -> None:
         """Initialize Insights Engine with database session.
 
         Args:
             session: Optional SQLAlchemy Session. If None, session is created on-demand.
+            user_ids: Optional user identifiers to scope every query to. None means all users
+                (used by the CLI and the legacy Streamlit dashboard).
         """
         self._external_session = session
+        self.user_ids = list(user_ids) if user_ids is not None else None
         self.engine = get_engine()
         self.SessionLocal = get_session_factory(self.engine)
+
+    def _scope(self, stmt: Any, model: Any) -> Any:
+        """Restrict a select statement to the configured users, if any."""
+        if self.user_ids is None:
+            return stmt
+        return stmt.where(model.user_id.in_(self.user_ids))
 
     def _get_session(self) -> Session:
         """Return active or new session."""
@@ -131,6 +144,7 @@ class InsightsEngine:
                 Transaction.category,
                 Transaction.amount,
             ).where(Transaction.type.in_(["debit", "bill"]))
+            stmt = self._scope(stmt, Transaction)
 
             rows = session.execute(stmt).all()
 
@@ -218,18 +232,20 @@ class InsightsEngine:
             stmt = select(Transaction).where(
                 Transaction.type.in_(["debit", "bill"])
             ).order_by(Transaction.merchant, Transaction.date.asc())
+            stmt = self._scope(stmt, Transaction)
 
             txns = list(session.scalars(stmt).all())
 
             # Group transactions by normalized merchant name
-            by_merchant: dict[str, list[Transaction]] = defaultdict(list)
+            # Grouped per owner so one user's charges never become another user's subscription
+            by_merchant: dict[tuple[str, str], list[Transaction]] = defaultdict(list)
             for t in txns:
                 norm_m = t.merchant.strip().title()
-                by_merchant[norm_m].append(t)
+                by_merchant[(t.user_id or "default_user", norm_m)].append(t)
 
             insights: list[SubscriptionInsight] = []
 
-            for merchant_name, m_txns in by_merchant.items():
+            for (owner_id, merchant_name), m_txns in by_merchant.items():
                 if len(m_txns) < min_occurrences:
                     continue
 
@@ -288,7 +304,7 @@ class InsightsEngine:
                     insights.append(sub_insight)
 
                     # Sync into subscriptions database table
-                    self._sync_subscription_to_db(session, sub_insight)
+                    self._sync_subscription_to_db(session, sub_insight, owner_id)
 
             if not self._external_session:
                 session.commit()
@@ -299,9 +315,17 @@ class InsightsEngine:
             if not self._external_session:
                 session.close()
 
-    def _sync_subscription_to_db(self, session: Session, sub: SubscriptionInsight) -> None:
-        """Upsert detected subscription into subscriptions table."""
-        stmt = select(Subscription).where(Subscription.merchant == sub.merchant)
+    def _sync_subscription_to_db(
+        self,
+        session: Session,
+        sub: SubscriptionInsight,
+        owner_id: str = "default_user",
+    ) -> None:
+        """Upsert detected subscription into subscriptions table for one owner."""
+        stmt = select(Subscription).where(
+            Subscription.merchant == sub.merchant,
+            Subscription.user_id == owner_id,
+        )
         existing = session.scalar(stmt)
         if existing:
             existing.amount = sub.latest_amount
@@ -312,6 +336,7 @@ class InsightsEngine:
             existing.frequency = sub.frequency
         else:
             new_sub = Subscription(
+                user_id=owner_id,
                 merchant=sub.merchant,
                 amount=sub.latest_amount,
                 previous_amount=sub.previous_amount,
@@ -347,7 +372,10 @@ class InsightsEngine:
 
         session = self._get_session()
         try:
-            stmt = select(Bill).where(Bill.status == "pending").order_by(Bill.due_date.asc())
+            stmt = self._scope(
+                select(Bill).where(Bill.status == "pending").order_by(Bill.due_date.asc()),
+                Bill,
+            )
             bills = list(session.scalars(stmt).all())
 
             upcoming_list: list[BillInsight] = []
@@ -395,11 +423,13 @@ class InsightsEngine:
         session = self._get_session()
         try:
             # Query investments table
-            inv_stmt = select(Investment).order_by(Investment.date.desc())
+            inv_stmt = self._scope(select(Investment).order_by(Investment.date.desc()), Investment)
             inv_rows = list(session.scalars(inv_stmt).all())
 
             # Also query transactions table for investment-type records
-            txn_stmt = select(Transaction).where(Transaction.type == "investment")
+            txn_stmt = self._scope(
+                select(Transaction).where(Transaction.type == "investment"), Transaction
+            )
             inv_txns = list(session.scalars(txn_stmt).all())
 
             total_invested = sum(r.amount for r in inv_txns if r.amount)
@@ -493,6 +523,7 @@ class InsightsEngine:
                 Transaction.date >= week_ago_str,
                 Transaction.date <= ref_str,
             )
+            stmt = self._scope(stmt, Transaction)
             weekly_txns = list(session.scalars(stmt).all())
 
             total_outflow = sum(t.amount for t in weekly_txns if t.type in ("debit", "bill"))
