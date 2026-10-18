@@ -13,108 +13,17 @@ String formatPercentChange(double? pct) {
   return '${pct > 0 ? '+' : pct < 0 ? '-' : ''}${pct.abs().toStringAsFixed(1)}%';
 }
 
-/// Net cash flow so far this month, and how much of the income was kept.
-class HealthHero extends StatelessWidget {
-  const HealthHero({super.key, required this.data});
-
-  final DashboardData data;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = FinanceColors.of(context);
-    final month = data.month;
-    final flow = month.flow;
-    final rate = flow.savingsRate;
-    final rateColor = rate == null
-        ? theme.colorScheme.outline
-        : rate >= 20
-            ? colors.credit
-            : rate >= 0
-                ? colors.warning
-                : colors.debit;
-    final vs = month.versusLast;
-
-    return Card(
-      key: const Key('health_hero'),
-      color: theme.colorScheme.primaryContainer.withValues(alpha: 0.35),
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${month.label} · net cash flow so far', style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-            const SizedBox(height: 6),
-            Semantics(
-              label: 'Net cash flow this month ${_signed(flow.net)}',
-              excludeSemantics: true,
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  _signed(flow.net),
-                  key: const Key('hero_net'),
-                  style: theme.textTheme.displaySmall?.copyWith(fontWeight: FontWeight.w800, color: flow.net >= 0 ? colors.credit : colors.debit),
-                ),
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              data.hasMonthData ? '${formatInr(flow.credit)} in · ${formatInr(flow.debit)} out' : 'No transactions recorded in ${month.label} yet.',
-              style: theme.textTheme.bodyMedium,
-            ),
-            if (data.hasMonthData && vs.previousHasData && vs.netChange != 0) ...[
-              const SizedBox(height: 4),
-              Text.rich(
-                TextSpan(children: [
-                  TextSpan(text: _signed(vs.netChange), style: TextStyle(fontWeight: FontWeight.w700, color: vs.netChange > 0 ? colors.credit : colors.debit)),
-                  TextSpan(text: ' versus the ${vs.basis}'),
-                ]),
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
-            const SizedBox(height: 16),
-            Text('Savings rate', style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-            const SizedBox(height: 4),
-            Text(
-              rate == null ? '—' : '${rate.toStringAsFixed(1)}%',
-              key: const Key('savings_rate'),
-              style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: rateColor),
-            ),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(99),
-              child: LinearProgressIndicator(
-                minHeight: 8,
-                value: ((rate ?? 0).clamp(0, 100)) / 100,
-                color: rateColor,
-                backgroundColor: theme.colorScheme.surfaceContainerHighest,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              rate == null
-                  ? (data.hasMonthData ? 'No income recorded this month, so a rate would be meaningless.' : 'Appears once this month has income.')
-                  : rate < 0
-                      ? 'Spending is above income this month.'
-                      : "Share of this month's income you have kept.",
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// Credit / debit / net for a period, optionally with the change versus last month.
 class CashFlowCard extends StatelessWidget {
-  const CashFlowCard({super.key, required this.title, required this.note, required this.flow, this.versus});
+  const CashFlowCard({super.key, required this.title, required this.note, required this.flow, this.versus, this.showSavings = false});
 
   final String title;
   final String note;
   final CashFlow flow;
   final MonthComparison? versus;
+
+  /// Adds the savings rate (share of income kept) under the figures.
+  final bool showSavings;
 
   @override
   Widget build(BuildContext context) {
@@ -177,6 +86,17 @@ class CashFlowCard extends StatelessWidget {
               tile('Net', _signed(flow.net), flow.net >= 0 ? 'saved' : 'overspent', flow.net >= 0 ? colors.credit : colors.debit, null),
             ],
           ),
+          if (versus != null && versus!.previousHasData) ...[
+            const SizedBox(height: 12),
+            Text(
+              versus!.netChange == 0
+                  ? 'Compared with the ${versus!.basis}.'
+                  : 'Net ${_signed(versus!.netChange)} versus the ${versus!.basis}.',
+              key: const Key('net_vs_last'),
+              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+            ),
+          ],
+          if (showSavings) ...[const SizedBox(height: 16), _SavingsRate(flow: flow)],
         ],
       ),
     );
@@ -261,7 +181,7 @@ class InvestmentsCard extends StatelessWidget {
                   Row(mainAxisSize: MainAxisSize.min, children: [
                     Container(width: 9, height: 9, decoration: BoxDecoration(color: _kindColors[a.kind], borderRadius: BorderRadius.circular(2))),
                     const SizedBox(width: 6),
-                    Text('${a.label} ${a.percentage.toStringAsFixed(1)}%', style: theme.textTheme.bodySmall),
+                    Flexible(child: Text('${a.label} ${a.percentage.toStringAsFixed(1)}%', style: theme.textTheme.bodySmall)),
                   ]),
               ],
             ),
@@ -397,7 +317,7 @@ class _TrendChartState extends State<TrendChart> {
   Widget _legend(Color color, String text, ThemeData theme) => Row(mainAxisSize: MainAxisSize.min, children: [
         Container(width: 9, height: 9, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2))),
         const SizedBox(width: 6),
-        Text(text, style: theme.textTheme.bodySmall),
+        Flexible(child: Text(text, style: theme.textTheme.bodySmall)),
       ]);
 }
 
@@ -659,6 +579,65 @@ class HowCalculatedCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Share of income kept. Blank (never 0%) when there was no income to measure against.
+class _SavingsRate extends StatelessWidget {
+  const _SavingsRate({required this.flow});
+
+  final CashFlow flow;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
+    final rate = flow.savingsRate;
+    final color = rate == null
+        ? theme.colorScheme.outline
+        : rate >= 20
+            ? colors.credit
+            : rate >= 0
+                ? colors.warning
+                : colors.debit;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Savings rate', style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Text(
+              rate == null ? '—' : '${rate.toStringAsFixed(1)}%',
+              key: const Key('savings_rate'),
+              style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: color),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(99),
+                child: LinearProgressIndicator(
+                  minHeight: 8,
+                  value: ((rate ?? 0).clamp(0, 100)) / 100,
+                  color: color,
+                  backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          rate == null
+              ? (flow.hasData ? 'No income recorded this month, so a rate would be meaningless.' : 'Appears once this month has income.')
+              : rate < 0
+                  ? 'Spending is above income this month.'
+                  : "Share of this month's income you have kept.",
+          style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      ],
     );
   }
 }

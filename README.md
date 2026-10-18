@@ -42,11 +42,14 @@ The app is a full client of the same backend as the website: **everything can be
 | Tab | What it does |
 |---|---|
 | **Home** | Is everything working? The financial-health dashboard (below), computed by the server |
-| **Transactions** | The one place for transactions: **Search Transactions** (date, merchant and more, all applied together), the match count with credit / debit / net for exactly those rows, **Import Transactions**, change category, "Not a transaction", add a cash entry |
+| **Transactions** | The one place for transactions: **Search Transactions** (date, merchant and more, all applied together; it also checks for new transactions by itself), the match count with credit / debit / net for exactly those rows, change category, "Not a transaction", add a cash entry |
 | **Payees** (search icon on Transactions, also in the website sidebar) | Type a payee, pick it from the dropdown, see every transaction with them and the total credit / debit / net for all time, a month or a custom duration |
 | **More** | Account, permissions, bills, subscriptions, payment apps, activity, clear imports, Advanced |
 
-**Import Transactions** (a button on Home and on Transactions) imports SMS history for a week, month, year, a specific month or a custom range and shows its totals. Large imports are sent in retried, self-shrinking batches and anything undeliverable is kept for a one-tap Retry. On the website the same button opens the bank-statement / CSV importer. Duplicates are detected on the server and imported rows carry a source badge (SMS import, Bank statement...).
+**There is no import step.** Pressing **Search Transactions** shows the saved results at once and, in the background, brings in anything new, then adds it to the list and refreshes Home:
+
+* **App:** the part of the phone's message inbox that matches the search (the same dates) is read, screened on the phone and uploaded in retried, self-shrinking batches. A window already synced is not scanned again: a past month once; a window that includes today only from a day before its last sync, and not more than every 5 minutes. One sync runs at a time and searches made meanwhile fold into a single follow-up for the latest one. The server skips payments it already has, so repeating a search never duplicates anything. If SMS access is off, a banner offers **Allow** and the saved results still show; failures say why and offer **Retry**. *More → Import message history* remains as an optional tool for a long period in one go.
+* **Website:** the server checks the connected Gmail (`POST /api/sync/transactions`): at most once every 90 seconds, never twice at the same time, and never opening a sign-in window on the server. Accounts without a connected mailbox are told so; their transactions come from the phone. *Upload bank statement* stays, because a file cannot be fetched automatically.
 
 ## The dashboard (Home)
 
@@ -54,12 +57,11 @@ Both clients draw `GET /api/dashboard`, so the website and the app always show t
 
 | Section | What it shows |
 |---|---|
-| Financial health | This month's net cash flow so far, the savings rate (blank when there was no income), change versus the same days of last month |
-| Cash flow | **Year to date** and **this month**: total credit, total debit, net |
+| Cash flow | **Year to date** and **this month**: total credit, total debit, net; the month also shows the savings rate (blank when there was no income) and the change versus the same days of last month |
 | Investments | Total **SIP**, total **IPO**, all investments, allocation. Never part of credit, debit or net |
 | Trends | 12-month credit vs debit chart (months with no data are marked, not drawn as zero), spending by category, largest transactions |
 | Coming up | Bills due or overdue, upcoming subscription charges, anomalies and price rises |
-| Recent | The latest transactions, and an **Import Transactions** shortcut |
+| Recent | The latest transactions |
 | Transparency | "How these numbers are calculated", what was excluded and how much |
 
 **Definitions** (also shown in the app under *How these numbers are calculated*):
@@ -68,6 +70,13 @@ Both clients draw `GET /api/dashboard`, so the website and the app always show t
 * **Investments** (type `investment`) are separate; SIP vs IPO is read from the payee text (`IPO - ...`, funds, SIPs).
 * **This month** = the calendar month up to today; **year to date** = 1 January up to today; all in Indian time; future-dated rows are ignored. **Versus last month** compares the same elapsed days of both months.
 * **Not shown, on purpose:** account balance, budget utilisation and investment returns, because the app only knows amounts that moved, not balances, budgets or market values. The dashboard says so instead of guessing.
+
+## Bills & Subscriptions (More → Your money)
+
+Both are *derived*, not typed in:
+
+* **Subscriptions** are detected from your transactions every time the page (or Home) loads: the same merchant charging about the same amount (within 1.5x, so a price rise counts) at a steady monthly or yearly rhythm. Two charges are enough for things that are usually recurring (subscriptions, entertainment, bills, rent); anything else needs three, so an occasional restaurant is not a subscription. A plan that missed two cycles is shown as stopped and left out of the monthly total; a yearly plan counts a twelfth per month.
+* **Bills** come from statement emails (Gmail) and now from **statement / due-date SMS** such as *"Total Amt Due Rs 430; Min Amt Due Rs 200; Payable by 25/10/2026"*. These are not transactions (no money moved), so the transaction filter still rejects them; they are saved as bills instead, once per card and due date. Reminders whose due date is more than 45 days past are ignored. Overdue is worked out from the due date.
 
 ## Searching transactions
 

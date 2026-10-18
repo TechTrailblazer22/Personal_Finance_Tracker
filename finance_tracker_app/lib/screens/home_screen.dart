@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../controllers/home_controller.dart';
 import '../models/dashboard_data.dart';
 import '../services/app_services.dart';
-import '../ui/format.dart';
 import '../ui/widgets.dart';
 import 'home_widgets.dart';
 
@@ -12,14 +11,12 @@ class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.onOpenTransactions,
-    required this.onOpenImport,
     required this.onFixPermissions,
     this.controller,
   });
 
   /// Jump to the Transactions tab, optionally on a given 'YYYY-MM'.
   final void Function({String? month}) onOpenTransactions;
-  final VoidCallback onOpenImport;
   final VoidCallback onFixPermissions;
 
   /// Injected by tests.
@@ -110,6 +107,12 @@ class _HomeScreenState extends State<HomeScreen> {
         ],
       );
 
+  /// Only a problem is worth a box at the top: when everything works there is nothing to say.
+  List<Widget> _status(HomeController c) {
+    if (c.health == HomeHealth.ok) return const [];
+    return [_StatusCard(controller: c, onFix: widget.onFixPermissions), const SizedBox(height: 16)];
+  }
+
   Widget _content(BuildContext context, HomeController c) {
     final data = c.data!;
     const gap = SizedBox(height: 16);
@@ -129,16 +132,15 @@ class _HomeScreenState extends State<HomeScreen> {
       return ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         children: [
-          _StatusCard(controller: c, onFix: widget.onFixPermissions),
-          const SizedBox(height: 16),
+          ..._status(c),
           SizedBox(
             height: 480,
             child: EmptyState(
               icon: Icons.receipt_long_outlined,
               title: 'Your dashboard is waiting for data',
-              message: 'Import your messages, or let the app capture payments as they happen. Your income, spending and investments will show up here automatically.',
-              actionLabel: 'Import Transactions',
-              onAction: widget.onOpenImport,
+              message: 'Search your transactions to bring them in, or let the app capture payments as they happen. Your income, spending and investments will show up here automatically.',
+              actionLabel: 'Go to Transactions',
+              onAction: () => widget.onOpenTransactions(),
             ),
           ),
         ],
@@ -149,9 +151,8 @@ class _HomeScreenState extends State<HomeScreen> {
       key: const Key('home_content'),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        _StatusCard(controller: c, onFix: widget.onFixPermissions),
+        ..._status(c),
         if (c.refreshError != null) ...[
-          const SizedBox(height: 12),
           InfoBanner(
             key: const Key('stale_banner'),
             message: "Couldn't refresh just now, so these figures may be slightly out of date. ${c.refreshError}",
@@ -159,15 +160,14 @@ class _HomeScreenState extends State<HomeScreen> {
             actionLabel: 'Retry',
             onAction: c.load,
           ),
+          gap,
         ],
-        gap,
-        HealthHero(data: data),
         if (!data.hasMonthData) ...[
-          const SizedBox(height: 12),
           InfoBanner(
             message: 'Nothing has been recorded for ${data.month.label} yet, so the monthly figures are zero. Year to date and history are unaffected.',
             icon: Icons.event_busy_outlined,
           ),
+          gap,
         ],
         heading('Cash flow'),
         CashFlowCard(
@@ -176,6 +176,7 @@ class _HomeScreenState extends State<HomeScreen> {
           note: 'Actual, up to today',
           flow: data.month.flow,
           versus: data.hasMonthData || data.month.versusLast.previousHasData ? data.month.versusLast : null,
+          showSavings: true,
         ),
         gap,
         CashFlowCard(
@@ -208,13 +209,6 @@ class _HomeScreenState extends State<HomeScreen> {
           onSeeAll: () => widget.onOpenTransactions(),
           onTap: (t) => widget.onOpenTransactions(month: t.date.length >= 7 ? t.date.substring(0, 7) : null),
         ),
-        const SizedBox(height: 12),
-        FilledButton.icon(
-          key: const Key('home_import'),
-          onPressed: widget.onOpenImport,
-          icon: const Icon(Icons.upload_file_outlined),
-          label: const Text('Import Transactions'),
-        ),
         heading('Transparency'),
         HowCalculatedCard(data: data),
         const SizedBox(height: 8),
@@ -240,31 +234,23 @@ class _StatusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final (tone, icon, title, detail, label) = switch (controller.health) {
-      HomeHealth.ok => (
-          Tone.good,
-          Icons.check_circle_outline,
-          'All set',
-          controller.lastCapture != null
-              ? 'Last payment alert captured ${timeAgo(controller.lastCapture!)}.'
-              : 'Waiting for your first payment alert. You can also import your SMS history.',
-          null,
-        ),
-      HomeHealth.needsPermission => (
-          Tone.warn,
-          Icons.error_outline,
-          'Needs attention',
-          'Allow SMS and notification access so your payments are captured.',
-          'Fix now',
-        ),
-      HomeHealth.offline => (
-          Tone.bad,
-          Icons.cloud_off_outlined,
-          "Can't reach the server",
-          'Captured payments are kept on your phone and sent when you are back online.',
-          null,
-        ),
-    };
+    // Only reached for a problem (see HomeScreen._status): a healthy phone shows no box at all
+    final offline = controller.health == HomeHealth.offline;
+    final (tone, icon, title, detail, label) = offline
+        ? (
+            Tone.bad,
+            Icons.cloud_off_outlined,
+            "Can't reach the server",
+            'Captured payments are kept on your phone and sent when you are back online.',
+            null,
+          )
+        : (
+            Tone.warn,
+            Icons.error_outline,
+            'Needs attention',
+            'Allow SMS and notification access so your payments are captured.',
+            'Fix now',
+          );
     final color = toneColor(context, tone);
 
     return Card(

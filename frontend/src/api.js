@@ -140,6 +140,13 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Pulls anything new from the connected source (Gmail, if connected) before a search lists results.
+  // Resolves with { status: 'synced' | 'skipped' | 'unavailable', ... }; a real failure rejects.
+  async syncTransactions() {
+    const res = await authFetch(`${BASE_URL}/sync/transactions`, { method: 'POST' });
+    return handleResponse(res);
+  },
+
   // Analytics Overview
   async getOverview() {
     const res = await authFetch(`${BASE_URL}/analytics/overview`);

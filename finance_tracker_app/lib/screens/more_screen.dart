@@ -8,13 +8,17 @@ import 'activity_log_screen.dart';
 import 'advanced_screen.dart';
 import 'apps_screen.dart';
 import 'bills_screen.dart';
+import 'import_screen.dart';
 import 'subscriptions_screen.dart';
 
 /// Account, permissions, the other things the website can do, and the rarely needed settings.
 class MoreScreen extends StatefulWidget {
-  const MoreScreen({super.key, required this.onFixPermissions});
+  const MoreScreen({super.key, required this.onFixPermissions, this.onOpenTransactions});
 
   final VoidCallback onFixPermissions;
+
+  /// Jump to Transactions on a month ('YYYY-MM'), used by "View in Transactions" after a bulk import.
+  final void Function(String month)? onOpenTransactions;
 
   @override
   State<MoreScreen> createState() => _MoreScreenState();
@@ -61,6 +65,19 @@ class _MoreScreenState extends State<MoreScreen> {
     } catch (_) {
       return false;
     }
+  }
+
+  /// A longer period in one go. Day to day it is not needed: searching Transactions checks messages itself.
+  Future<void> _openImportHistory() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (ctx) => ImportScreen(
+        onViewTransactions: (month) {
+          Navigator.of(ctx).pop();
+          widget.onOpenTransactions?.call(month);
+        },
+      ),
+    ));
+    if (mounted) _services!.notifyDataChanged();
   }
 
   void _push(Widget page) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -224,6 +241,13 @@ class _MoreScreenState extends State<MoreScreen> {
             padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
             child: Column(
               children: [
+                tile(
+                  Icons.history_toggle_off,
+                  'Import message history',
+                  subtitle: 'Optional: read a longer period of messages in one go',
+                  onTap: _openImportHistory,
+                  key: const Key('open_import_history'),
+                ),
                 tile(Icons.delete_sweep_outlined, 'Remove imported SMS transactions', subtitle: 'Start an import again from scratch', onTap: _clearSmsImports, key: const Key('clear_sms')),
                 tile(Icons.open_in_new, 'Open dashboard in browser', onTap: _openDashboard, key: const Key('open_dashboard_more')),
               ],

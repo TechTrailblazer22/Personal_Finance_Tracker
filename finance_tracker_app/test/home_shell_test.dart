@@ -59,7 +59,6 @@ Future<({AppServices services, List<String> events})> pumpHome(
       child: HomeScreen(
         controller: HomeController(services, clock: () => fixedNow),
         onOpenTransactions: ({String? month}) => events.add('transactions:${month ?? 'any'}'),
-        onOpenImport: () => events.add('import'),
         onFixPermissions: () => events.add('fix'),
       ),
     ),
@@ -79,8 +78,38 @@ void main() {
 
       expect(find.byKey(const Key('home_loading')), findsNothing);
       expect(find.text('Hi, Client'), findsOneWidget);
-      expect(find.byKey(const Key('health_hero')), findsOneWidget);
-      expect(find.byKey(const Key('hero_net')), findsOneWidget);
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
+    });
+
+    testWidgets('KPIs appear on their own as soon as Home opens, with no button to press', (tester) async {
+      final api = seededApi();
+      await pumpHome(tester, api: api);
+      await tester.pumpAndSettle();
+      expect(api.calls, contains('dashboard'));
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
+      expect(find.byKey(const Key('ytd_card')), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Load'), findsNothing);
+    });
+
+    testWidgets('the net-cash-flow box and the all-set box are gone', (tester) async {
+      await pumpHome(tester, capture: FakeCaptureLog(null));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('health_hero')), findsNothing);
+      expect(find.textContaining('net cash flow so far'), findsNothing);
+      expect(find.byKey(const Key('status_ok')), findsNothing);
+      expect(find.text('All set'), findsNothing);
+      expect(find.textContaining('Waiting for your first payment alert'), findsNothing);
+      // the Cash flow section is right at the top instead
+      expect(find.text('CASH FLOW'), findsOneWidget);
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
+    });
+
+    testWidgets('no Import button on Home', (tester) async {
+      await pumpHome(tester);
+      await tester.pumpAndSettle();
+      await reveal(tester, find.byKey(const Key('open_dashboard')));
+      expect(find.byKey(const Key('home_import')), findsNothing);
+      expect(find.text('Import Transactions'), findsNothing);
     });
 
     testWidgets('one server call feeds the whole screen', (tester) async {
@@ -115,13 +144,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('+11.1% vs last month'), findsOneWidget); // credit
       expect(find.text('+2.5% vs last month'), findsOneWidget); // debit
-      expect(find.textContaining('versus the first 18 days of September'), findsOneWidget);
+      expect(find.textContaining('versus the first 18 days of September'), findsOneWidget); // net change, in the month card
     });
 
-    testWidgets('savings rate is shown as a percentage of income kept', (tester) async {
+    testWidgets('savings rate sits in the month card as a percentage of income kept', (tester) async {
       await pumpHome(tester);
       await tester.pumpAndSettle();
-      expect(find.text('58.5%'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('month_card')), matching: find.text('58.5%')), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('ytd_card')), matching: find.byKey(const Key('savings_rate'))), findsNothing);
     });
 
     testWidgets('savings rate is blank when there was no income', (tester) async {
@@ -134,7 +164,7 @@ void main() {
       final api = seededApi()..dashboardData = noIncome;
       await pumpHome(tester, api: api);
       await tester.pumpAndSettle();
-      expect(find.text('—'), findsOneWidget);
+      expect(find.descendant(of: find.byKey(const Key('month_card')), matching: find.text('—')), findsOneWidget);
       expect(find.textContaining('No income recorded this month'), findsOneWidget);
     });
 
@@ -188,14 +218,12 @@ void main() {
       expect(find.textContaining('₹14,500.00', skipOffstage: false), findsOneWidget); // transfers and card payments left out, reported
     });
 
-    testWidgets('all good: says so and shows when the last payment was captured', (tester) async {
-      final capture = FakeCaptureLog(DateTime.now().subtract(const Duration(hours: 2)));
-      await pumpHome(tester, capture: capture);
+    testWidgets('a healthy phone shows no status box at all', (tester) async {
+      await pumpHome(tester, capture: FakeCaptureLog(DateTime.now().subtract(const Duration(hours: 2))));
       await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('status_ok')), findsOneWidget);
-      expect(find.text('All set'), findsOneWidget);
-      expect(find.textContaining('2 h ago'), findsOneWidget);
+      expect(find.byKey(const Key('status_ok')), findsNothing);
+      expect(find.byKey(const Key('status_needsPermission')), findsNothing);
+      expect(find.byKey(const Key('status_offline')), findsNothing);
     });
 
     testWidgets('missing permissions: warns and offers a one-tap fix', (tester) async {
@@ -211,14 +239,14 @@ void main() {
       final api = seededApi();
       final result = await pumpHome(tester, api: api);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('hero_net')), findsOneWidget);
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
 
       api.offline = true;
       result.services.notifyDataChanged();
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('status_offline')), findsOneWidget);
-      expect(find.byKey(const Key('hero_net')), findsOneWidget);
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
       expect(find.byKey(const Key('stale_banner')), findsOneWidget);
       expect(find.textContaining('may be slightly out of date'), findsOneWidget);
     });
@@ -234,7 +262,7 @@ void main() {
       api.offline = false;
       await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('hero_net')), findsOneWidget);
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
     });
 
     testWidgets('a month with no transactions says so instead of implying a zero', (tester) async {
@@ -248,7 +276,6 @@ void main() {
       });
       await pumpHome(tester, api: seededApi()..dashboardData = quiet);
       await tester.pumpAndSettle();
-      expect(find.textContaining('No transactions recorded in October 2026 yet'), findsOneWidget);
       expect(find.textContaining('Nothing has been recorded for October 2026'), findsOneWidget);
     });
 
@@ -283,25 +310,25 @@ void main() {
       expect(find.byKey(const Key('pay_7')), findsOneWidget);
     });
 
-    testWidgets('quick actions: import, see all, and tapping a transaction open the right place', (tester) async {
+    testWidgets('quick actions: see all and tapping a transaction open the right place', (tester) async {
       final result = await pumpHome(tester);
       await tester.pumpAndSettle();
 
-      await reveal(tester, find.byKey(const Key('home_import')));
-      await tester.tap(find.byKey(const Key('home_import')));
-      await tester.tap(find.text('See all').first);
+      await reveal(tester, find.text('See all'));
+      await tester.tap(find.text('See all'));
       await tester.tap(find.text('Axis Bluechip Fund').first);
-      expect(result.events, ['import', 'transactions:any', 'transactions:2026-10']);
+      expect(result.events, ['transactions:any', 'transactions:2026-10']);
     });
 
-    testWidgets('first-time users get guidance and an Import Transactions button', (tester) async {
+    testWidgets('first-time users are pointed at Transactions, not at a separate import', (tester) async {
       final result = await pumpHome(tester, api: FakeFinanceApi()..dashboardData = emptyDashboard());
       await tester.pumpAndSettle();
       expect(find.text('Your dashboard is waiting for data'), findsOneWidget);
-      expect(find.byKey(const Key('hero_net')), findsNothing); // no invented zeros
+      expect(find.byKey(const Key('month_card')), findsNothing); // no invented zeros
+      expect(find.text('Import Transactions'), findsNothing);
 
-      await tester.tap(find.text('Import Transactions'));
-      expect(result.events, ['import']);
+      await tester.tap(find.text('Go to Transactions'));
+      expect(result.events, ['transactions:any']);
     });
 
     testWidgets('open dashboard launches the website in the browser', (tester) async {
@@ -331,7 +358,7 @@ void main() {
       await pumpHome(tester, brightness: Brightness.dark, textScale: 1.3);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.byKey(const Key('hero_net')), findsOneWidget);
+      expect(find.byKey(const Key('month_card')), findsOneWidget);
     });
   });
 
@@ -366,13 +393,14 @@ void main() {
       expect(api.calls, contains('transactions'));
     });
 
-    testWidgets("Home's Import Transactions button opens the import screen", (tester) async {
+    testWidgets('Import history is a tool under More, not part of Transactions or Home', (tester) async {
       await pumpShell(tester);
-      await reveal(tester, find.byKey(const Key('home_import')));
-      await tester.tap(find.byKey(const Key('home_import')));
+      await tester.tap(find.descendant(of: find.byType(NavigationBar), matching: find.text('More')));
+      await tester.pumpAndSettle();
+      await reveal(tester, find.byKey(const Key('open_import_history')));
+      await tester.tap(find.byKey(const Key('open_import_history')));
       await tester.pumpAndSettle();
       expect(find.byType(ImportScreen), findsOneWidget);
-      expect(find.text('Import Transactions'), findsWidgets);
     });
 
     testWidgets('fixing permissions from Home opens the permission screen and comes back', (tester) async {

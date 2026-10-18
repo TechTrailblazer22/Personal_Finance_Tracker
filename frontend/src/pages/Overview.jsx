@@ -12,7 +12,6 @@ import {
   Receipt,
   RefreshCw,
   WifiOff,
-  UploadCloud,
   TrendingUp,
   TrendingDown,
   Minus,
@@ -57,8 +56,10 @@ function Delta({ pct, higherIsBetter, basis }) {
   );
 }
 
-function PeriodCard({ title, note, period, deltas }) {
+function PeriodCard({ title, note, period, deltas, showSavings }) {
   const net = period.net;
+  const rate = period.savings_rate;
+  const rateColor = rate === null || rate === undefined ? 'var(--text-muted)' : rate >= 20 ? 'var(--emerald)' : rate >= 0 ? 'var(--amber)' : 'var(--rose)';
   return (
     <section className="panel" aria-label={title}>
       <div className="dx-card-head">
@@ -77,6 +78,24 @@ function PeriodCard({ title, note, period, deltas }) {
         <Kpi icon={Scale} label="Net" value={inrSigned(net)} color={net >= 0 ? 'var(--emerald-light)' : 'var(--rose-light)'}
           sub={net >= 0 ? 'credit − debit (saved)' : 'credit − debit (overspent)'} />
       </div>
+      {showSavings && (
+        <div style={{ marginTop: 16 }}>
+          <div className="dx-kpi-label"><PiggyBank size={13} />Savings rate</div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 6 }}>
+            <span className="dx-kpi-value" style={{ color: rateColor, margin: 0 }}>
+              {rate === null || rate === undefined ? '—' : `${rate.toFixed(1)}%`}
+            </span>
+            <div className="dx-meter" style={{ flex: 1 }} aria-hidden="true">
+              <span style={{ width: `${Math.max(0, Math.min(100, rate ?? 0))}%`, background: rateColor }} />
+            </div>
+          </div>
+          <div className="dx-kpi-sub" style={{ marginTop: 6 }}>
+            {rate === null || rate === undefined
+              ? (period.credit_count + period.debit_count > 0 ? 'No income recorded this month, so a rate would be meaningless.' : 'Appears once this month has income.')
+              : rate < 0 ? 'Spending is above income this month.' : "Share of this month's income you have kept."}
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -104,7 +123,7 @@ function DashboardSkeleton() {
   );
 }
 
-export default function Overview({ dashboard, loading, error, onRetry, onNavigate, onImport }) {
+export default function Overview({ dashboard, loading, error, onRetry, onNavigate }) {
   if (!dashboard && loading) return <div className="page-container page-transition-wrapper"><DashboardSkeleton /></div>;
 
   if (!dashboard) {
@@ -135,17 +154,15 @@ export default function Overview({ dashboard, loading, error, onRetry, onNavigat
           <EmptyState
             icon={Receipt}
             title="Your dashboard is waiting for data"
-            description="Import your bank statement or SMS history, or let the phone app capture payments as they happen. Your income, spending and investments will show up here automatically."
-            actionText="Import Transactions"
-            onAction={onImport}
+            description="Search your transactions to bring them in, or let the phone app capture payments as they happen. Your income, spending and investments will show up here automatically."
+            actionText="Go to Transactions"
+            onAction={() => onNavigate('transactions')}
           />
         </div>
       </div>
     );
   }
 
-  const savings = month.savings_rate;
-  const savingsColor = savings === null ? 'var(--text-muted)' : savings >= 20 ? 'var(--emerald)' : savings >= 0 ? 'var(--amber)' : 'var(--rose)';
   const invYtd = investments.ytd;
   const invMonth = investments.month;
 
@@ -158,43 +175,6 @@ export default function Overview({ dashboard, loading, error, onRetry, onNavigat
           </Notice>
         )}
 
-        {/* 1 · Financial health */}
-        <section className="panel dx-hero" aria-label="Financial health this month">
-          <div>
-            <div className="dx-hero-label">{month.label} · net cash flow so far</div>
-            <div className="dx-hero-value dx-mono" style={{ color: month.net >= 0 ? 'var(--emerald-light)' : 'var(--rose-light)' }}>
-              {inrSigned(month.net)}
-            </div>
-            <div className="dx-hero-sub">
-              {data.has_month_data
-                ? `${inr(month.credit)} in · ${inr(month.debit)} out`
-                : `No transactions recorded in ${month.label} yet.`}
-            </div>
-            {data.has_month_data && vs.previous_has_data && vs.net_change !== 0 && (
-              <div className="dx-hero-sub" style={{ marginTop: 6 }}>
-                <b style={{ color: vs.net_change > 0 ? 'var(--emerald-light)' : 'var(--rose-light)' }}>{inrSigned(vs.net_change)}</b>{' '}
-                versus the {vs.basis}
-              </div>
-            )}
-          </div>
-          <div className="dx-hero-side">
-            <div>
-              <div className="dx-kpi-label"><PiggyBank size={13} />Savings rate · {month.label.split(' ')[0]}</div>
-              <div className="dx-kpi-value" style={{ color: savingsColor, fontSize: '1.5rem' }}>
-                {savings === null ? '—' : `${savings.toFixed(1)}%`}
-              </div>
-              <div className="dx-meter" style={{ marginTop: 8 }} aria-hidden="true">
-                <span style={{ width: `${Math.max(0, Math.min(100, savings ?? 0))}%`, background: savingsColor }} />
-              </div>
-              <div className="dx-kpi-sub" style={{ marginTop: 6 }}>
-                {savings === null
-                  ? data.has_month_data ? 'No income recorded this month, so a rate would be meaningless.' : 'Appears once this month has income.'
-                  : savings < 0 ? 'Spending is above income this month.' : 'Share of this month\'s income you have kept.'}
-              </div>
-            </div>
-          </div>
-        </section>
-
         {!data.has_month_data && (
           <Notice icon={CalendarClock}>
             Nothing has been recorded for {month.label} yet, so the monthly figures are zero. Year-to-date and history below are unaffected.
@@ -204,7 +184,7 @@ export default function Overview({ dashboard, loading, error, onRetry, onNavigat
         {/* 2 · Cash flow: month and year */}
         <div className="dx-section-title">Cash flow</div>
         <div className="dx-grid-2">
-          <PeriodCard title={`This month · ${month.label}`} note="Actual, up to today" period={month}
+          <PeriodCard title={`This month · ${month.label}`} note="Actual, up to today" period={month} showSavings
             deltas={data.has_month_data || vs.previous_has_data ? { ...vs } : null} />
           <PeriodCard title={`Year to date · ${ytd.label}`} note="Actual, 1 Jan up to today" period={ytd} />
         </div>
@@ -370,7 +350,6 @@ export default function Overview({ dashboard, loading, error, onRetry, onNavigat
           <div className="dx-card-head">
             <span className="dx-card-title">Recent transactions</span>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.76rem' }} onClick={onImport}><UploadCloud size={13} />Import Transactions</button>
               <button className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.76rem' }} onClick={() => onNavigate('transactions')}>View all →</button>
             </div>
           </div>

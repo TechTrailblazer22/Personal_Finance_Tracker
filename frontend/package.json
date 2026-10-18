@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "node --test src/utils/latestRequest.test.js src/utils/payeePeriod.test.js src/utils/money.test.js src/utils/searchFilters.test.js",
+    "test": "node --test src/utils/latestRequest.test.js src/utils/payeePeriod.test.js src/utils/money.test.js src/utils/searchFilters.test.js src/utils/billStatus.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

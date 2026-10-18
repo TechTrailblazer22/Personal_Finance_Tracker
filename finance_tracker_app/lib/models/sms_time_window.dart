@@ -59,6 +59,14 @@ class SmsTimeWindow {
     return SmsTimeWindow._(SmsWindowKind.custom, start, end);
   }
 
+  /// Any span: [start] inclusive and [end] exclusive, either of which may be open (null).
+  factory SmsTimeWindow.between(DateTime? start, DateTime? end) {
+    if (start != null && end != null && !end.isAfter(start)) {
+      throw ArgumentError('End must be after start');
+    }
+    return SmsTimeWindow._(SmsWindowKind.custom, start, end);
+  }
+
   /// Lower bound (inclusive) in epoch ms, or 0 for "no lower bound".
   int get sinceMs => start?.millisecondsSinceEpoch ?? 0;
 
@@ -90,7 +98,10 @@ class SmsTimeWindow {
       case SmsWindowKind.month:
         return DateFormat('MMMM yyyy').format(start!);
       case SmsWindowKind.custom:
+        if (start == null && end == null) return 'all time';
+        if (end == null) return 'since ${day.format(start!)}';
         final last = end!.subtract(const Duration(days: 1));
+        if (start == null) return 'until ${day.format(last)}';
         return '${day.format(start!)} – ${day.format(last)}';
     }
   }

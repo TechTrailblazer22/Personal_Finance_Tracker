@@ -2,7 +2,6 @@ import 'package:finance_tracker_app/controllers/home_controller.dart' show LoadS
 import 'package:finance_tracker_app/controllers/transactions_controller.dart';
 import 'package:finance_tracker_app/models/finance_models.dart';
 import 'package:finance_tracker_app/models/search_filters.dart';
-import 'package:finance_tracker_app/screens/import_screen.dart';
 import 'package:finance_tracker_app/screens/main_shell.dart';
 import 'package:finance_tracker_app/screens/transactions_screen.dart';
 import 'package:finance_tracker_app/services/app_services.dart';
@@ -393,10 +392,10 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('the search button is labelled exactly "Search Transactions" and Import Transactions is always visible', (tester) async {
+    testWidgets('the search button is labelled exactly "Search Transactions"; there is no separate import button', (tester) async {
       await pumpScreen(tester);
-      expect(find.byKey(const Key('import_transactions')), findsOneWidget);
-      expect(find.text('Import Transactions'), findsOneWidget);
+      expect(find.byKey(const Key('import_transactions')), findsNothing);
+      expect(find.text('Import Transactions'), findsNothing);
       expect(find.byKey(const Key('search_button')), findsNothing); // form is folded away until opened
 
       await openSearch(tester);
@@ -412,7 +411,7 @@ void main() {
       await tester.enterText(find.byKey(const Key('merchant_field')), 'zom');
       await tester.pumpAndSettle();
       expect(result.api.queries.length, before);
-      expect(find.text('Swiggy', skipOffstage: false), findsOneWidget); // list unchanged
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '4 matching transactions'); // list unchanged
 
       await pressSearch(tester);
       expect(result.api.queries.last.merchant, 'zom');
@@ -541,10 +540,11 @@ void main() {
       expect(find.byKey(const ValueKey('month_pick_9')), findsOneWidget);
     });
 
-    testWidgets('an empty month explains itself and offers to import', (tester) async {
+    testWidgets('an empty month explains itself and says how to get transactions in', (tester) async {
       await pumpScreen(tester, month: '2025-01');
       expect(find.text('No transactions for January 2025'), findsOneWidget);
-      expect(find.textContaining('Import Transactions'), findsWidgets);
+      expect(find.textContaining('Search again to check your messages'), findsOneWidget);
+      expect(find.text('Import Transactions'), findsNothing);
     });
 
     testWidgets('a search with no matches offers to clear', (tester) async {
@@ -560,13 +560,6 @@ void main() {
       await tester.tap(clear);
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
-    });
-
-    testWidgets('Import Transactions opens the import screen, and viewing the result lands back here on that month', (tester) async {
-      await pumpScreen(tester);
-      await tester.tap(find.byKey(const Key('import_transactions')));
-      await tester.pumpAndSettle();
-      expect(find.byType(ImportScreen), findsOneWidget);
     });
 
     testWidgets('a connection failure shows a retry that works', (tester) async {
@@ -700,6 +693,7 @@ void main() {
 
       await tester.scrollUntilVisible(find.text('See all'), 300, scrollable: find.byType(Scrollable).first);
       await tester.ensureVisible(find.text('See all'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
 

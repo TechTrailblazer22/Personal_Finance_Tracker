@@ -209,12 +209,14 @@ class TestCommitmentsAndAlerts(DashboardCase):
             s.add(Bill(user_id=me, biller_name="Electricity", amount_due=800, due_date="2026-10-22", source_email_id="b2", status="pending"))
             s.add(Bill(user_id=me, biller_name="Far away", amount_due=1, due_date="2026-12-30", source_email_id="b3", status="pending"))
             s.add(Bill(user_id=me, biller_name="Paid already", amount_due=5, due_date="2026-10-16", source_email_id="b4", status="paid"))
-            s.add(Subscription(user_id=me, merchant="Netflix", amount=649, frequency="monthly", last_charge_date="2026-09-20",
-                               next_expected_date="2026-10-20", is_active=True, price_hike_detected=True, previous_amount=499))
-            s.add(Subscription(user_id=me, merchant="Cloud storage", amount=1200, frequency="yearly", last_charge_date="2026-01-01",
-                               next_expected_date="2027-01-01", is_active=True))
-            s.add(Subscription(user_id=me, merchant="Cancelled", amount=999, frequency="monthly", last_charge_date="2026-01-01", is_active=False))
             s.commit()
+        # Subscriptions are detected from the charges themselves, not typed in
+        for i, (day, amount) in enumerate([("2026-07-20", 499), ("2026-08-20", 499), ("2026-09-20", 649)]):
+            self.add_txn(me, "Netflix", amount, date=day, category="Entertainment", n=500 + i)
+        for i, day in enumerate(["2025-01-01", "2026-01-01"]):
+            self.add_txn(me, "Cloud storage", 1200, date=day, category="Subscriptions", n=510 + i)
+        for i, day in enumerate(["2026-01-05", "2026-02-05", "2026-03-05"]):
+            self.add_txn(me, "Cancelled", 999, date=day, n=520 + i)  # stopped months ago: not active
 
     def test_bills_within_30_days_are_listed_with_their_state(self):
         bills = self.get()["commitments"]["bills"]
@@ -222,13 +224,14 @@ class TestCommitmentsAndAlerts(DashboardCase):
 
     def test_recurring_total_is_monthly_equivalent_of_active_subscriptions_only(self):
         r = self.get()["recurring"]
-        self.assertEqual(r["count"], 2)
-        self.assertEqual(r["monthly_total"], 649.0 + 100.0)  # the yearly 1,200 counts as 100 a month
-        self.assertEqual(r["items"][0]["name"], "Netflix")
+        # Rent repeats monthly too; "Cancelled" stopped charging months ago
+        self.assertEqual(r["count"], 3)
+        self.assertEqual(r["monthly_total"], 20000.0 + 649.0 + 100.0)  # the yearly 1,200 counts as 100 a month
+        self.assertEqual(r["items"][0]["name"], "Landlord")
 
     def test_upcoming_subscription_charges_within_two_weeks(self):
         subs = self.get()["commitments"]["subscriptions"]
-        self.assertEqual([(s["name"], s["days_left"]) for s in subs], [("Netflix", 2)])
+        self.assertEqual([(s["name"], s["days_left"]) for s in subs], [("Landlord", 14), ("Netflix", 3)])
 
     def test_alerts_rank_overdue_first_and_include_price_rises(self):
         alerts = self.get()["alerts"]

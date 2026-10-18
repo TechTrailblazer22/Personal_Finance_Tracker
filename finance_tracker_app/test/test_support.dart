@@ -349,7 +349,7 @@ AppServices buildServices({
   FakePermissionGateway? permissions,
   FakeCaptureLog? captureLog,
   List<Uri>? opened,
-  FakeSmsReader? smsReader,
+  SmsReader? smsReader,
   FakeUploads? uploads,
 }) {
   final storage = StorageService();

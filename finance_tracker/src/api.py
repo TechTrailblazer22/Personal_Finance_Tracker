@@ -19,6 +19,8 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
+import time
 import urllib.parse
 from typing import Any, AsyncGenerator, Optional, Union
 
@@ -65,6 +67,7 @@ from src.db import (
     save_investment_from_record,
     save_transaction,
 )
+from src.bills import parse_due_reminder, upsert_sms_bill
 from src.dashboard import compute_dashboard
 from src.insights import InsightsEngine
 from src.llm_fallback import OllamaFallbackParser
@@ -1746,6 +1749,8 @@ def api_sms_bulk_import(
     seen_hashes: set[str] = set()
     pending_txns: list[Transaction] = []
     reasons: Counter[str] = Counter()
+    bills_found = 0
+    bills_new = 0
     llm_calls = 0
     # Totals of every distinct payment found in this request (already-stored ones included), so the
     # app can show credit / debit / net for the window it scanned without a separate read endpoint
@@ -1773,6 +1778,16 @@ def api_sms_bulk_import(
             if not classification.accepted or not classification.amount or classification.amount <= 0:
                 ignored += 1
                 reasons[(classification.rejection_reason or "rejected").split(":")[0]] += 1
+                # A statement / due-date reminder is no transaction, but it is a bill the user needs to see
+                reminder = parse_due_reminder(body, sender, today=datetime.now(IST).date())
+                if reminder:
+                    bills_found += 1
+                    try:
+                        with session.begin_nested():
+                            if upsert_sms_bill(session, user_id, reminder):
+                                bills_new += 1
+                    except Exception as bill_err:  # a bad reminder must not stop the import
+                        logger.warning("Could not save a bill reminder: %s", type(bill_err).__name__)
                 continue
 
             amount = classification.amount
@@ -1876,6 +1891,7 @@ def api_sms_bulk_import(
         "reasons": dict(reasons.most_common()),
         "summary": window_totals.as_dict(),
         "items": imported_items,
+        "bills": {"found": bills_found, "new": bills_new},
         "message": f"Successfully imported {imported} transactions ({duplicates} duplicates skipped, {ignored} non-payment messages skipped).",
     }
 
@@ -2020,13 +2036,28 @@ def api_analytics_channels(
     }
 
 
+def refresh_subscriptions(session: Session, user_ids: list[str]) -> None:
+    """Detect recurring charges from the user's transactions and save them.
+
+    The subscriptions table is derived data. It used to be filled only as a side effect of opening the AI
+    Insights page, so anyone who never opened it saw an empty list however many monthly charges they had.
+    A detection failure must never take the page down: the last saved result is shown instead.
+    """
+    try:
+        InsightsEngine(session, user_ids=user_ids).detect_subscriptions()
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        logger.warning("Subscription detection failed: %s", type(exc).__name__)
+
+
 @app.get("/api/subscriptions", tags=["Frontend API"])
 def api_get_subscriptions(
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Retrieve recurring subscriptions with price hike detection."""
-    user_id = current_user.get("sub", "default_user")
+    refresh_subscriptions(session, visible_user_ids(current_user))
     stmt = (
         select(Subscription)
         .where(Subscription.user_id.in_(visible_user_ids(current_user)))
@@ -2049,7 +2080,11 @@ def api_get_subscriptions(
         for s in records
     ]
 
-    total_monthly = sum(item["amount"] for item in items if item["is_active"])
+    # A yearly plan costs a twelfth of its price each month
+    total_monthly = sum(
+        item["amount"] / 12 if (item["frequency"] or "").lower() == "yearly" else item["amount"]
+        for item in items if item["is_active"]
+    )
 
     return {
         "total": len(items),
@@ -2064,7 +2099,6 @@ def api_get_bills(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Retrieve upcoming and overdue utility/credit card bills."""
-    user_id = current_user.get("sub", "default_user")
     stmt = (
         select(Bill)
         .where(Bill.user_id.in_(visible_user_ids(current_user)))
@@ -2202,6 +2236,66 @@ def api_sync_gmail(
     except Exception as e:
         logger.error("Gmail sync failed: %s", e)
         raise HTTPException(status_code=500, detail=f"Sync error: {str(e)}")
+
+
+# ---- search-triggered sync ---------------------------------------------------------------------------
+# "Search Transactions" asks the server to pull anything new from the connected source before it lists
+# results. The server holds one Gmail connection (the mailbox owner's); everyone else's transactions
+# arrive from their phone, so for them there is simply nothing to pull. A lock and a short minimum interval
+# keep repeated or concurrent searches from running the same sync over and over.
+SYNC_MIN_INTERVAL_SECONDS = 90
+_sync_lock = threading.Lock()
+_last_sync_at: dict[str, float] = {}
+
+
+@app.post("/api/sync/transactions", tags=["Frontend API"])
+def api_sync_transactions(
+    current_user: dict = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Pull new transactions from the connected source, if there is one.
+
+    Always answers 200 with a `status` the page can show:
+    `synced` (with `new_records_count`), `skipped` (ran moments ago or is running), or `unavailable`
+    (no source connected for this account). A real failure is a 502 with a generic message.
+    """
+    from src.gmail_client import GmailClient, GmailConnectionError
+
+    if not is_owner(current_user):
+        return {"status": "unavailable", "reason": "no_source",
+                "message": "Transactions from your phone arrive automatically; there is no mailbox to check for this account."}
+
+    try:
+        connected = GmailClient(interactive=False).is_connected()
+    except Exception:
+        connected = False
+    if not connected:
+        return {"status": "unavailable", "reason": "gmail_not_connected",
+                "message": "Gmail is not connected, so only saved and phone-captured transactions are shown."}
+
+    user_id = current_user.get("sub", "default_user")
+    elapsed = time.monotonic() - _last_sync_at.get(user_id, float("-inf"))
+    if elapsed < SYNC_MIN_INTERVAL_SECONDS:
+        return {"status": "skipped", "reason": "recently_synced", "new_records_count": 0,
+                "message": "Already checked a moment ago."}
+    if not _sync_lock.acquire(blocking=False):
+        return {"status": "skipped", "reason": "already_running", "new_records_count": 0,
+                "message": "A sync is already in progress."}
+    try:
+        from src.sync import run_sync
+
+        new_records = run_sync(max_emails=50, user_id=user_id, interactive=False)
+        _last_sync_at[user_id] = time.monotonic()
+        return {"status": "synced", "new_records_count": len(new_records),
+                "message": f"Checked Gmail: {len(new_records)} new financial record{'s' if len(new_records) != 1 else ''}."}
+    except GmailConnectionError:
+        return {"status": "unavailable", "reason": "gmail_expired",
+                "message": "The Gmail connection has expired. The mailbox owner needs to sign in to Gmail again."}
+    except Exception as exc:
+        # The exception text can carry account details: log the type only
+        logger.error("Transaction sync failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="Could not check for new transactions right now. Please try again.")
+    finally:
+        _sync_lock.release()
 
 
 # Columns exposed to the AI chat. user_id and dedup/notification internals are deliberately omitted.

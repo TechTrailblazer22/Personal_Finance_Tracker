@@ -20,6 +20,7 @@ from typing import Any, Optional
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from src.cashflow import flow_kind
 from src.db import Bill, Investment, Subscription, Transaction, get_engine, get_session_factory
 from src.llm_fallback import OllamaFallbackParser
 
@@ -49,6 +50,7 @@ class SubscriptionInsight:
     next_expected_date: str
     price_hike_detected: bool
     price_change: float
+    is_active: bool = True
 
 
 @dataclass
@@ -214,42 +216,56 @@ class InsightsEngine:
     # 2. Recurring Charge & Subscription Detection + Price Hike Tracking
     # --------------------------------------------------------------------------
 
+    # A subscription charges about the same amount at a steady rhythm. These bounds keep ordinary repeat
+    # spending (food delivery, fuel, groceries) from being mistaken for one.
+    _MONTHLY_AVG = (25, 38)  # average days between charges
+    _MONTHLY_EACH = (20, 45)  # no single gap outside this (rules out several orders in one month)
+    _YEARLY_AVG = (350, 380)
+    _MAX_PRICE_RATIO = 1.5  # dearest / cheapest charge; allows a price rise, not variable bills
+    # Two charges a month apart are enough evidence only for things that are usually recurring; for
+    # anything else (a restaurant visited twice) it takes three
+    _RECURRING_CATEGORIES = {"Subscriptions", "Entertainment", "Bills", "Rent"}
+
     def detect_subscriptions(
         self,
         min_occurrences: int = 2,
+        reference_date: Optional[date] = None,
     ) -> list[SubscriptionInsight]:
         """Identify recurring subscriptions from transactions and detect price increases.
 
-        Looks for repeated charges from the same merchant separated by roughly
-        monthly intervals (25 to 35 days).
+        A merchant counts when its debits repeat at a steady monthly (or yearly) rhythm for roughly the
+        same amount. Detected subscriptions are saved to the subscriptions table (one row per user and
+        merchant); a saved one that no longer qualifies, or has stopped charging, is marked inactive.
 
         Returns:
             List of SubscriptionInsight objects.
         """
+        today = reference_date or datetime.now(timezone.utc).date()
         session = self._get_session()
         try:
-            # Fetch debit transactions sorted by merchant and date
-            stmt = select(Transaction).where(
-                Transaction.type.in_(["debit", "bill"])
-            ).order_by(Transaction.merchant, Transaction.date.asc())
+            # Only real charges: statements ("bill"), investments, transfers and card payments are not subscriptions
+            stmt = select(Transaction).where(Transaction.type == "debit").order_by(Transaction.merchant, Transaction.date.asc())
             stmt = self._scope(stmt, Transaction)
 
             txns = list(session.scalars(stmt).all())
 
-            # Group transactions by normalized merchant name
             # Grouped per owner so one user's charges never become another user's subscription
             by_merchant: dict[tuple[str, str], list[Transaction]] = defaultdict(list)
             for t in txns:
+                if flow_kind(t.merchant, t.category) is not None:
+                    continue
                 norm_m = t.merchant.strip().title()
                 by_merchant[(t.user_id or "default_user", norm_m)].append(t)
 
             insights: list[SubscriptionInsight] = []
+            seen: set[tuple[str, str]] = set()
 
             for (owner_id, merchant_name), m_txns in by_merchant.items():
-                if len(m_txns) < min_occurrences:
+                categories = [t.category for t in m_txns if t.category]
+                usual = bool(categories) and categories[-1] in self._RECURRING_CATEGORIES
+                if len(m_txns) < (min_occurrences if usual else max(min_occurrences, 3)):
                     continue
 
-                # Parse dates and sort
                 parsed_records = []
                 for t in m_txns:
                     try:
@@ -257,57 +273,61 @@ class InsightsEngine:
                         parsed_records.append((d, float(t.amount)))
                     except Exception:
                         continue
-
                 parsed_records.sort(key=lambda x: x[0])
                 if len(parsed_records) < 2:
                     continue
 
-                # Check intervals between consecutive occurrences
-                intervals: list[int] = []
-                for i in range(1, len(parsed_records)):
-                    diff_days = (parsed_records[i][0] - parsed_records[i - 1][0]).days
-                    if diff_days > 0:
-                        intervals.append(diff_days)
+                intervals = [
+                    (parsed_records[i][0] - parsed_records[i - 1][0]).days
+                    for i in range(1, len(parsed_records))
+                ]
+                avg_interval = sum(intervals) / len(intervals)
+                amounts = [a for _, a in parsed_records]
+                if min(amounts) <= 0 or max(amounts) / min(amounts) > self._MAX_PRICE_RATIO:
+                    continue  # amounts vary too much to be one plan
 
-                if not intervals:
+                monthly = (
+                    self._MONTHLY_AVG[0] <= avg_interval <= self._MONTHLY_AVG[1]
+                    and all(self._MONTHLY_EACH[0] <= gap <= self._MONTHLY_EACH[1] for gap in intervals)
+                )
+                yearly = self._YEARLY_AVG[0] <= avg_interval <= self._YEARLY_AVG[1]
+                if not (monthly or yearly):
                     continue
 
-                avg_interval = sum(intervals) / len(intervals)
+                frequency = "monthly" if monthly else "yearly"
+                latest_date, latest_amount = parsed_records[-1]
+                prev_amount = parsed_records[-2][1]
+                price_change = round(latest_amount - prev_amount, 2)
+                next_date = latest_date + timedelta(days=int(avg_interval or 30))
+                # Still running unless it has missed two cycles
+                active = (today - latest_date).days <= avg_interval * 2
 
-                # Roughly monthly: 25 to 38 days
-                is_monthly = 25 <= avg_interval <= 38
-                # Roughly yearly: 350 to 380 days
-                is_yearly = 350 <= avg_interval <= 380
+                sub_insight = SubscriptionInsight(
+                    merchant=merchant_name,
+                    latest_amount=latest_amount,
+                    previous_amount=prev_amount,
+                    frequency=frequency,
+                    interval_days=int(avg_interval),
+                    last_charged_date=latest_date.isoformat(),
+                    next_expected_date=next_date.isoformat(),
+                    price_hike_detected=price_change > 0.05,  # up by more than 5 paise
+                    price_change=price_change,
+                    is_active=active,
+                )
+                insights.append(sub_insight)
+                seen.add((owner_id, merchant_name))
+                self._sync_subscription_to_db(session, sub_insight, owner_id)
 
-                if is_monthly or is_yearly or len(parsed_records) >= 3:
-                    frequency = "monthly" if is_monthly else ("yearly" if is_yearly else "recurring")
-                    latest_date, latest_amount = parsed_records[-1]
-                    prev_date, prev_amount = parsed_records[-2]
-
-                    price_change = round(latest_amount - prev_amount, 2)
-                    price_hike = price_change > 0.05  # Increased by more than 5 paise
-
-                    # Estimate next expected date
-                    next_date = latest_date + timedelta(days=int(avg_interval or 30))
-
-                    sub_insight = SubscriptionInsight(
-                        merchant=merchant_name,
-                        latest_amount=latest_amount,
-                        previous_amount=prev_amount if len(parsed_records) > 1 else None,
-                        frequency=frequency,
-                        interval_days=int(avg_interval),
-                        last_charged_date=latest_date.isoformat(),
-                        next_expected_date=next_date.isoformat(),
-                        price_hike_detected=price_hike,
-                        price_change=price_change,
-                    )
-                    insights.append(sub_insight)
-
-                    # Sync into subscriptions database table
-                    self._sync_subscription_to_db(session, sub_insight, owner_id)
+            # Saved subscriptions that no longer qualify (older, looser detection; a cancelled plan)
+            saved = self._scope(select(Subscription).where(Subscription.is_active.is_(True)), Subscription)
+            for row in session.scalars(saved).all():
+                if (row.user_id, row.merchant) not in seen:
+                    row.is_active = False
 
             if not self._external_session:
                 session.commit()
+            else:
+                session.flush()
 
             return insights
 
@@ -334,6 +354,7 @@ class InsightsEngine:
             existing.last_charge_date = sub.last_charged_date
             existing.next_expected_date = sub.next_expected_date
             existing.frequency = sub.frequency
+            existing.is_active = sub.is_active
         else:
             new_sub = Subscription(
                 user_id=owner_id,
@@ -345,7 +366,7 @@ class InsightsEngine:
                 last_charge_date=sub.last_charged_date,
                 next_expected_date=sub.next_expected_date,
                 category="Subscriptions",
-                is_active=True,
+                is_active=sub.is_active,
             )
             session.add(new_sub)
 
@@ -543,7 +564,7 @@ class InsightsEngine:
 
             # Subscriptions with price hikes
             subs = self.detect_subscriptions()
-            hike_subs = [s for s in subs if s.price_hike_detected]
+            hike_subs = [s for s in subs if s.price_hike_detected and s.is_active]
 
             # 1. Try Local Ollama LLM if requested
             if use_llm:

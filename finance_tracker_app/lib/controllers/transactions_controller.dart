@@ -3,11 +3,17 @@ import 'package:flutter/foundation.dart';
 import '../models/finance_models.dart';
 import '../models/period_summary.dart';
 import '../models/search_filters.dart';
+import '../models/sms_time_window.dart';
 import '../services/app_services.dart';
 import '../services/finance_api.dart';
 import '../services/latest_request.dart';
+import '../services/sms_sync_ledger.dart';
 import '../ui/format.dart';
 import 'home_controller.dart' show LoadStatus;
+import 'sms_import_controller.dart';
+
+/// Where the automatic "look for new transactions" step that follows a search stands.
+enum SyncPhase { idle, syncing, done, unavailable, failed }
 
 /// One day's worth of rows, for the grouped list.
 class TxnDay {
@@ -21,17 +27,58 @@ class TxnDay {
 ///
 /// Criteria are applied together and only when asked (the screen's "Search Transactions" button calls
 /// [applyFilters]). Totals come from the server and cover every match, not only the pages loaded so far.
+///
+/// A search also brings in anything new: the saved results are shown at once, while the part of the
+/// phone's message inbox that matches the search is synced in the background (see [syncNow]). When that
+/// finds something the list and every other screen reload by themselves, so there is no separate import step.
 class TransactionsController extends ChangeNotifier {
-  TransactionsController(this._services, {String? initialMonth, DateTime Function()? clock, this.pageSize = 30})
-      : _clock = clock ?? DateTime.now {
+  TransactionsController(
+    this._services, {
+    String? initialMonth,
+    DateTime Function()? clock,
+    this.pageSize = 30,
+    SmsImportController? importer,
+    SmsSyncLedger? ledger,
+  })  : _clock = clock ?? DateTime.now,
+        _importer = importer ?? SmsImportController(_services),
+        _ledger = ledger ?? SmsSyncLedger(clock: clock) {
     filters = SearchFilters.forMonth(initialMonth ?? currentMonth);
     query = filters.toQuery(_clock(), base: TxnQuery(limit: pageSize));
+    _services.dataVersion.addListener(_onDataChanged);
+    _importer.addListener(_onImporterChanged);
   }
 
   final AppServices _services;
   final DateTime Function() _clock;
   final int pageSize;
   final LatestGate _gate = LatestGate();
+  final SmsImportController _importer;
+  final SmsSyncLedger _ledger;
+  bool _disposed = false;
+
+  // ---- background sync ---------------------------------------------------------------------
+  SyncPhase syncPhase = SyncPhase.idle;
+
+  /// Why the sync could not run or finish (shown with the saved results).
+  String? syncMessage;
+
+  /// New transactions the last sync brought in.
+  int syncAdded = 0;
+
+  /// The sync is waiting on SMS access that has not been granted.
+  bool syncNeedsPermission = false;
+
+  /// ...and Android's "restricted settings" gate is the reason: only App Info can fix it.
+  bool syncPermissionBlocked = false;
+
+  bool _syncRunning = false;
+  bool _syncAgain = false;
+  bool _askAgain = false;
+
+  bool get syncing => syncPhase == SyncPhase.syncing;
+
+  /// Live progress text while syncing ("Checking messages 1–150 of 600...").
+  String get syncProgress => _importer.statusText;
 
   /// What the list currently shows (the last searched criteria).
   late SearchFilters filters;
@@ -137,10 +184,121 @@ class TransactionsController extends ChangeNotifier {
   Map<String, String> validate(SearchFilters candidate) => candidate.validate(_clock());
 
   /// Search with every criterion at once. Returns false (and searches nothing) when the form is invalid.
+  /// The saved results appear immediately; anything new is synced in the background and added when found.
   bool applyFilters(SearchFilters next) {
     if (next.validate(_clock()).isNotEmpty) return false;
     _set(next, payee: query.payee);
+    syncNow();
     return true;
+  }
+
+  // ---- sync ------------------------------------------------------------------------------
+
+  void _onDataChanged() {
+    if (!_disposed) refresh();
+  }
+
+  void _onImporterChanged() {
+    if (syncing && !_disposed) notifyListeners(); // progress text
+  }
+
+  /// Sync the messages that belong to the current search, then reload (the importer announces new data).
+  ///
+  /// Safe to call as often as you like: one sync runs at a time, a call made meanwhile is folded into a
+  /// single follow-up run for the then-current search, and windows that are already up to date are skipped.
+  /// [askPermission] is only true when the user just tapped "Allow", so searching never pops a dialog.
+  Future<void> syncNow({bool askPermission = false}) async {
+    if (_syncRunning) {
+      _syncAgain = true;
+      _askAgain = _askAgain || askPermission;
+      return;
+    }
+    _syncRunning = true;
+    try {
+      var ask = askPermission;
+      do {
+        _syncAgain = false;
+        await _syncOnce(askPermission: ask);
+        ask = _askAgain;
+        _askAgain = false;
+      } while (_syncAgain && !_disposed);
+    } finally {
+      _syncRunning = false;
+    }
+  }
+
+  void _setSync(SyncPhase phase, {String? message, int added = 0, bool needsPermission = false, bool blocked = false}) {
+    syncPhase = phase;
+    syncMessage = message;
+    syncAdded = added;
+    syncNeedsPermission = needsPermission;
+    syncPermissionBlocked = blocked;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _syncOnce({required bool askPermission}) async {
+    if (_disposed) return;
+    final account = _services.session.user?.sub ?? '';
+    final requested = filters.smsWindow(_clock());
+
+    SmsTimeWindow? planned;
+    try {
+      planned = await _ledger.plan(account, requested);
+    } catch (_) {
+      planned = requested;
+    }
+    if (planned == null) {
+      if (syncPhase == SyncPhase.syncing) _setSync(SyncPhase.idle);
+      return; // already up to date
+    }
+
+    final startedAt = _clock();
+    _setSync(SyncPhase.syncing);
+    _importer.setWindow(planned);
+    await _importer.start(askPermission: askPermission);
+
+    if (_importer.phase == ImportPhase.done) {
+      final result = _importer.result!;
+      if (result.unsent > 0) {
+        _setSync(SyncPhase.failed, message: result.incompleteReason);
+      } else {
+        await _markSynced(account, requested, startedAt);
+        _setSync(SyncPhase.done, added: result.imported + result.newBills);
+      }
+    } else if (_importer.permissionBlocked || _importer.permissionDenied) {
+      _setSync(
+        SyncPhase.unavailable,
+        message: _importer.permissionBlocked
+            ? 'Android is blocking SMS access for this app, so transactions from your messages cannot be checked.'
+            : 'SMS access is off, so transactions from your messages are not being checked.',
+        needsPermission: true,
+        blocked: _importer.permissionBlocked,
+      );
+    } else if (_importer.nothingFound) {
+      await _markSynced(account, requested, startedAt); // an empty inbox for the window is a complete answer
+      _setSync(SyncPhase.done);
+    } else {
+      _setSync(SyncPhase.failed, message: _importer.errorMessage ?? 'Something went wrong.');
+    }
+    _importer.reset();
+  }
+
+  /// Opens Android's App Info page (for the restricted-settings case).
+  Future<void> openAppInfo() => _services.permissions.openAppInfo();
+
+  Future<void> _markSynced(String account, SmsTimeWindow requested, DateTime startedAt) async {
+    try {
+      await _ledger.markSynced(account, requested, startedAt);
+    } catch (_) {} // not remembering costs one repeat sync, nothing more
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _services.dataVersion.removeListener(_onDataChanged);
+    _importer.removeListener(_onImporterChanged);
+    _importer.dispose();
+    super.dispose();
   }
 
   void _set(SearchFilters next, {required String payee}) {

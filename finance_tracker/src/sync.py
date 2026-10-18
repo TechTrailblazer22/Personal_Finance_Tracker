@@ -39,6 +39,7 @@ def run_sync(
     ollama_model: Optional[str] = None,
     reset_state: bool = False,
     user_id: str = "default_user",
+    interactive: bool = True,
 ) -> list[TransactionRecord]:
     """Execute the fetch, parse, and database storage pipeline.
 
@@ -49,6 +50,8 @@ def run_sync(
         ollama_model: Specific Ollama model name.
         reset_state: If True, resets sync state to force fresh backfill.
         user_id: Account the extracted records are attached to.
+        interactive: False when called from the web API, so an expired Gmail token raises
+            GmailConnectionError instead of opening a sign-in window on the server.
 
     Returns:
         List of parsed TransactionRecords.
@@ -61,7 +64,7 @@ def run_sync(
     SessionLocal = get_session_factory(engine)
 
     # 1. Fetch emails using GmailClient
-    client = GmailClient()
+    client = GmailClient(interactive=interactive)
     if reset_state:
         client.reset_sync_state()
 

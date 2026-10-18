@@ -41,7 +41,6 @@ function DashboardContent() {
   const [dashboard, setDashboard] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(true);
   const [dashboardError, setDashboardError] = useState('');
-  const [pendingImport, setPendingImport] = useState(false);
   const [listenerHealth, setListenerHealth] = useState(null);
   const [systemStats, setSystemStats] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -179,12 +178,6 @@ function DashboardContent() {
     }
   };
 
-  // Jumps to Transactions and opens the import panel, from anywhere
-  const openImport = () => {
-    setActivePage('transactions');
-    setPendingImport(true);
-  };
-
   const getPageMeta = () => {
     switch (activePage) {
       case 'overview':
@@ -308,7 +301,6 @@ function DashboardContent() {
               error={dashboardError}
               onRetry={() => loadGlobalData()}
               onNavigate={setActivePage}
-              onImport={openImport}
             />
           )}
           {activePage === 'transactions' && (
@@ -316,8 +308,10 @@ function DashboardContent() {
               onShowToast={showToast}
               refreshKey={refreshKey}
               onSyncGmail={handleSyncGmail}
-              pendingImport={pendingImport}
-              onImportHandled={() => setPendingImport(false)}
+              onSynced={() => {
+                // New transactions arrived: the Home numbers must agree with the list
+                loadGlobalData(true, true);
+              }}
               onOpenPayee={(name) => {
                 setRequestedPayee(name);
                 setActivePage('payees');

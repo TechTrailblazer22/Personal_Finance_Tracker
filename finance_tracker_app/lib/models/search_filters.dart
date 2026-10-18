@@ -1,6 +1,7 @@
 import 'package:intl/intl.dart';
 
 import 'finance_models.dart';
+import 'sms_time_window.dart';
 
 /// How the date criterion of a transaction search is chosen.
 enum DateMode { all, last1, last2, month, range }
@@ -209,6 +210,26 @@ class SearchFilters {
       maxAmount: maxAmount.trim(),
       offset: 0,
     );
+  }
+
+  /// The part of the phone's message inbox that corresponds to this search, so a search can bring in
+  /// any payments that have not been uploaded yet. Same boundaries as [toQuery].
+  SmsTimeWindow smsWindow(DateTime today) {
+    DateTime day(String iso) => DateTime.parse(iso);
+    final tomorrow = DateTime(today.year, today.month, today.day + 1);
+    switch (dateMode) {
+      case DateMode.all:
+        return SmsTimeWindow.preset(SmsWindowKind.allTime);
+      case DateMode.last1:
+      case DateMode.last2:
+        return SmsTimeWindow.between(monthsBefore(today, dateMode == DateMode.last1 ? 1 : 2), tomorrow);
+      case DateMode.month:
+        return month != null && year != null ? SmsTimeWindow.month(year!, month!) : SmsTimeWindow.preset(SmsWindowKind.allTime);
+      case DateMode.range:
+        final start = from.isEmpty ? null : day(from);
+        final endDay = to.isEmpty ? null : day(to);
+        return SmsTimeWindow.between(start, endDay == null ? null : DateTime(endDay.year, endDay.month, endDay.day + 1));
+    }
   }
 
   /// 'Last 1 Month (18 Sep 2026 – 18 Oct 2026)', 'September 2025', 'Since 1 Sep 2026', or 'All time'.

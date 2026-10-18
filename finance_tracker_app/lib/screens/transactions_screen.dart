@@ -7,7 +7,6 @@ import '../services/app_services.dart';
 import '../ui/format.dart';
 import '../ui/txn_tile.dart';
 import '../ui/widgets.dart';
-import 'import_screen.dart';
 import 'payee_screen.dart';
 import 'search_panel.dart';
 
@@ -39,7 +38,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
       _services = ServicesScope.of(context);
       _controller = widget.controller ?? TransactionsController(_services!, initialMonth: widget.initialMonth);
       _controller!.addListener(_onChanged);
-      _services!.dataVersion.addListener(_reload);
       _scroll.addListener(_maybeLoadMore);
       _controller!.refresh();
     }
@@ -56,7 +54,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   @override
   void dispose() {
     _controller?.removeListener(_onChanged);
-    _services?.dataVersion.removeListener(_reload);
     if (widget.controller == null) _controller?.dispose();
     _scroll.dispose();
     super.dispose();
@@ -66,10 +63,14 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     if (mounted) setState(() {});
   }
 
-  void _reload() => _controller?.refresh();
-
   void _maybeLoadMore() {
     if (_scroll.hasClients && _scroll.position.extentAfter < 400) _controller?.loadMore();
+  }
+
+  /// The form folds away after a search; take the user back to the top so the results (and the sync
+  /// banner) are what they see, not whatever the shortened list now happens to be scrolled to.
+  void _showResults() {
+    if (_scroll.hasClients) _scroll.animateTo(0, duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
   }
 
   void _toast(String message) {
@@ -83,18 +84,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
   void _openPayee(String? name) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PayeeScreen(initialPayee: name)));
-
-  Future<void> _openImport() async {
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (ctx) => ImportScreen(
-        onViewTransactions: (month) {
-          Navigator.of(ctx).pop();
-          _controller?.setMonth(month);
-        },
-      ),
-    ));
-    _services?.notifyDataChanged(); // imported rows show up here, on Home, and in the payee list
-  }
 
   Future<void> _openDetails(TxnItem item) async {
     await showModalBottomSheet<void>(
@@ -180,20 +169,86 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         label: const Text('Add'),
       ),
       body: RefreshIndicator(
-        onRefresh: c.refresh,
+        onRefresh: () async {
+          await c.refresh();
+          c.syncNow(); // pulling down also looks for new transactions, without holding the spinner
+        },
         // One list for every state, so the search form keeps what was typed while results load
         child: ListView(
           controller: _scroll,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
           children: [
-            SearchPanel(key: const ValueKey('search_panel'), controller: c, onImport: _openImport),
+            SearchPanel(key: const ValueKey('search_panel'), controller: c, onSearched: _showResults),
             const SizedBox(height: 12),
+            ..._syncStatus(c),
             ..._results(context, c, Theme.of(context)),
           ],
         ),
       ),
     );
+  }
+
+  /// The background "looking for new transactions" step: never blocks the list below it.
+  List<Widget> _syncStatus(TransactionsController c) {
+    switch (c.syncPhase) {
+      case SyncPhase.syncing:
+        final progress = c.syncProgress;
+        return [
+          Column(
+            key: const Key('sync_banner'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              InfoBanner(
+                message: progress.isEmpty
+                    ? 'Checking your messages for new transactions… saved ones are shown below.'
+                    : 'Checking your messages for new transactions… $progress',
+                icon: Icons.sync,
+              ),
+              const SizedBox(height: 4),
+              const LinearProgressIndicator(minHeight: 3),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ];
+      case SyncPhase.done:
+        if (c.syncAdded == 0) return const [];
+        return [
+          InfoBanner(
+            key: const Key('sync_found'),
+            message: 'Found ${c.syncAdded} new transaction${c.syncAdded == 1 ? '' : 's'}. The list and totals include them.',
+            tone: Tone.good,
+            icon: Icons.check_circle_outline,
+          ),
+          const SizedBox(height: 12),
+        ];
+      case SyncPhase.unavailable:
+        return [
+          InfoBanner(
+            key: const Key('sync_permission'),
+            message: '${c.syncMessage ?? 'SMS access is off.'} Showing saved transactions.',
+            tone: Tone.warn,
+            icon: Icons.sms_failed_outlined,
+            actionLabel: c.syncPermissionBlocked ? 'Open settings' : 'Allow',
+            onAction: c.syncPermissionBlocked ? c.openAppInfo : () => c.syncNow(askPermission: true),
+          ),
+          const SizedBox(height: 12),
+        ];
+      case SyncPhase.failed:
+        return [
+          InfoBanner(
+            key: const Key('sync_failed'),
+            message: "Couldn't check for new transactions. ${c.syncMessage ?? ''} Showing saved transactions.".replaceAll('  ', ' '),
+            tone: Tone.warn,
+            icon: Icons.cloud_off_outlined,
+            actionLabel: 'Retry',
+            onAction: () => c.syncNow(),
+          ),
+          const SizedBox(height: 12),
+        ];
+      case SyncPhase.idle:
+        return const [];
+    }
   }
 
   List<Widget> _results(BuildContext context, TransactionsController c, ThemeData theme) {
@@ -220,12 +275,18 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           height: 380,
           child: EmptyState(
             icon: Icons.receipt_long_outlined,
-            title: c.filtersActive ? 'No matches' : 'No transactions for ${c.periodLabel}',
-            message: c.filtersActive
-                ? 'Nothing matches all of these filters together. Widen the dates, shorten the merchant text, or clear filters.'
-                : 'Import your messages or a statement with Import Transactions, or add one yourself with the Add button.',
-            actionLabel: c.filtersActive ? 'Clear filters' : 'Import Transactions',
-            onAction: c.filtersActive ? c.clearFilters : _openImport,
+            title: c.syncing
+                ? 'Looking for transactions…'
+                : c.filtersActive
+                    ? 'No matches'
+                    : 'No transactions for ${c.periodLabel}',
+            message: c.syncing
+                ? 'Checking your messages. Anything found will appear here by itself.'
+                : c.filtersActive
+                    ? 'Nothing matches all of these filters together. Widen the dates, shorten the merchant text, or clear filters.'
+                    : 'Search again to check your messages for new transactions, or add one yourself with the Add button.',
+            actionLabel: c.syncing || !c.filtersActive ? null : 'Clear filters',
+            onAction: c.syncing || !c.filtersActive ? null : c.clearFilters,
           ),
         ),
       for (final day in days) ...[

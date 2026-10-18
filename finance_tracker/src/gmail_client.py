@@ -66,6 +66,10 @@ class EmailMessage:
         return asdict(self)
 
 
+class GmailConnectionError(RuntimeError):
+    """Gmail is not connected (or the connection needs the owner to sign in again)."""
+
+
 class GmailClient:
     """Manages Gmail authentication, query building, and email fetching."""
 
@@ -76,6 +80,7 @@ class GmailClient:
         config_path: Optional[str | Path] = None,
         state_path: Optional[str | Path] = None,
         backfill_days: Optional[int] = None,
+        interactive: bool = True,
     ) -> None:
         """Initialize Gmail client configuration and paths.
 
@@ -85,7 +90,10 @@ class GmailClient:
             config_path: Path to senders.yaml configuration file.
             state_path: Path to sync state tracking file (data/sync_state.json).
             backfill_days: Days of historical emails to fetch on first run.
+            interactive: When False (the web API), a missing or unrefreshable token raises
+                GmailConnectionError instead of opening a browser sign-in on the server.
         """
+        self.interactive = interactive
         self.project_root = Path(__file__).resolve().parent.parent
 
         self.credentials_path = Path(
@@ -115,6 +123,19 @@ class GmailClient:
         )
 
         self._service: Optional[Resource] = None
+
+    def is_connected(self) -> bool:
+        """True when a saved token exists that can be used or refreshed without any sign-in.
+
+        Offline check only: it never contacts Google and never starts a sign-in flow.
+        """
+        if not self.token_path.exists():
+            return False
+        try:
+            creds = Credentials.from_authorized_user_file(str(self.token_path), SCOPES)
+        except Exception:
+            return False
+        return bool(creds.valid or creds.refresh_token)
 
     def authenticate(self) -> Resource:
         """Authenticate via OAuth 2.0 with automatic token refresh.
@@ -154,6 +175,10 @@ class GmailClient:
                     creds = None
 
             if not creds:
+                if not self.interactive:
+                    raise GmailConnectionError(
+                        "Gmail is not connected, or its connection has expired and needs the owner to sign in again."
+                    )
                 if not self.credentials_path.exists():
                     msg = (
                         f"OAuth credentials file not found at: '{self.credentials_path}'.\n"

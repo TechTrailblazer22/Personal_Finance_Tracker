@@ -82,13 +82,22 @@ class _BillsScreenState extends State<BillsScreen> {
           child: EmptyState(
             icon: Icons.event_available_outlined,
             title: 'No bills yet',
-            message: 'Credit-card statements and bill reminders from your emails appear here.',
+            message: 'When a credit-card statement or a due-date reminder arrives, by SMS or email, it appears here with its amount and due date. Search your transactions to check for new messages.',
           ),
         ),
       ]);
     }
     final pending = page.items.where((b) => !b.isPaid).toList();
     final paid = page.items.where((b) => b.isPaid).toList();
+
+    final today = DateTime.now();
+    final startOfToday = DateTime(today.year, today.month, today.day);
+    int? daysLate(BillItem b) {
+      final due = DateTime.tryParse(b.dueDate.length >= 10 ? b.dueDate.substring(0, 10) : b.dueDate);
+      if (due == null || b.isPaid) return null;
+      final late = startOfToday.difference(DateTime(due.year, due.month, due.day)).inDays;
+      return late > 0 ? late : null;
+    }
 
     Widget tile(BillItem b) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 6),
@@ -108,6 +117,10 @@ class _BillsScreenState extends State<BillsScreen> {
                           '${b.isPaid ? 'Was due' : 'Due'} ${friendlyDay(b.dueDate)}${b.minimumDue != null ? ' · minimum ${formatInr(b.minimumDue!)}' : ''}',
                           style: theme.textTheme.bodySmall,
                         ),
+                        if (daysLate(b) != null) ...[
+                          const SizedBox(height: 4),
+                          StatusPill('OVERDUE by ${daysLate(b)} day${daysLate(b) == 1 ? '' : 's'}', tone: Tone.bad),
+                        ],
                       ],
                     ),
                   ),

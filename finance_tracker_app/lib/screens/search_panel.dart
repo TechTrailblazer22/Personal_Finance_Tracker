@@ -15,10 +15,12 @@ const _monthNames = [
 /// every field and searches with all of them together. When another tab changes the view (say, "View in
 /// Transactions" after an import) the form follows, so it always shows what the list is showing.
 class SearchPanel extends StatefulWidget {
-  const SearchPanel({super.key, required this.controller, required this.onImport});
+  const SearchPanel({super.key, required this.controller, this.onSearched});
 
   final TransactionsController controller;
-  final VoidCallback onImport;
+
+  /// Called after a valid search was started, so the screen can bring the results into view.
+  final VoidCallback? onSearched;
 
   @override
   State<SearchPanel> createState() => _SearchPanelState();
@@ -90,6 +92,7 @@ class _SearchPanelState extends State<SearchPanel> {
     FocusManager.instance.primaryFocus?.unfocus();
     _c.applyFilters(candidate);
     setState(() => _expanded = false);
+    widget.onSearched?.call();
   }
 
   void _clear() {
@@ -129,33 +132,18 @@ class _SearchPanelState extends State<SearchPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Badge(
-                isLabelVisible: active.extraCount > 0,
-                label: Text('${active.extraCount}'),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.tonalIcon(
-                    key: const Key('search_toggle'),
-                    onPressed: () => setState(() => _expanded = !_expanded),
-                    icon: Icon(_expanded ? Icons.expand_less : Icons.manage_search),
-                    label: const Text('Search & filters'),
-                  ),
-                ),
-              ),
+        Badge(
+          isLabelVisible: active.extraCount > 0,
+          label: Text('${active.extraCount}'),
+          child: SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              key: const Key('search_toggle'),
+              onPressed: () => setState(() => _expanded = !_expanded),
+              icon: Icon(_expanded ? Icons.expand_less : Icons.manage_search),
+              label: const Text('Search & filters'),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: FilledButton.icon(
-                key: const Key('import_transactions'),
-                onPressed: widget.onImport,
-                icon: const Icon(Icons.upload_file_outlined),
-                label: const Text('Import Transactions'),
-              ),
-            ),
-          ],
+          ),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -372,7 +360,7 @@ class _SearchPanelState extends State<SearchPanel> {
         ),
         const SizedBox(height: 10),
         Text(
-          'Last 1 / 2 Months count back from today (a rolling window). Specific Month is the whole calendar month. All filters apply together.',
+          'Last 1 / 2 Months count back from today (a rolling window). Specific Month is the whole calendar month. All filters apply together. Searching also checks your messages for new transactions.',
           style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
         ),
       ],

@@ -33,7 +33,7 @@ function Field({ id, label, error, wide, children }) {
   );
 }
 
-export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onOpenPayee, pendingImport, onImportHandled }) {
+export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onSynced }) {
   const [transactions, setTransactions] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -56,13 +56,42 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
   const [removingId, setRemovingId] = useState(null);
   const [showImportModal, setShowImportModal] = useState(false);
 
-  // "Import Transactions" on the Home page lands here with the import panel already open
-  useEffect(() => {
-    if (pendingImport) {
-      setShowImportModal(true);
-      onImportHandled?.();
+  // Pulling new transactions from the connected source happens by itself when a search runs
+  // idle | syncing | done | unavailable | error
+  const [sync, setSync] = useState({ status: 'idle', message: '', added: 0 });
+  const syncInFlight = React.useRef(false);
+  // startSync outlives the render that created it: always reload with the filters of the latest render
+  const reloadLatest = React.useRef(() => {});
+  const onSyncedLatest = React.useRef(onSynced);
+  onSyncedLatest.current = onSynced;
+
+  const startSync = async () => {
+    if (syncInFlight.current) return; // searches in quick succession share one sync
+    syncInFlight.current = true;
+    setSync({ status: 'syncing', message: '', added: 0 });
+    try {
+      const res = await api.syncTransactions();
+      const added = Number(res?.new_records_count) || 0;
+      if (res?.status === 'unavailable') {
+        setSync({ status: 'unavailable', message: res.message || '', added: 0 });
+      } else if (added > 0) {
+        setSync({ status: 'done', message: '', added });
+        reloadLatest.current(); // show what was just found, with the filters as they are now
+        onSyncedLatest.current?.();
+      } else {
+        setSync({ status: 'done', message: '', added: 0 });
+      }
+    } catch (err) {
+      setSync({ status: 'error', message: String(err?.message || 'Could not check for new transactions.'), added: 0 });
+    } finally {
+      syncInFlight.current = false;
     }
-  }, [pendingImport]);
+  };
+
+  // Once when the page opens, so the first list is current as well
+  useEffect(() => {
+    startSync();
+  }, []);
 
   const handleImportSuccess = (res) => {
     loadTransactions();
@@ -113,6 +142,8 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
     }
   };
 
+  reloadLatest.current = () => loadTransactions(true);
+
   // Appends the next page. Filters are the same as the first page, so rows never repeat or skip.
   const loadMore = async () => {
     if (loadingMore || transactions.length >= totalCount) return;
@@ -143,6 +174,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
     if (Object.keys(found).length > 0) return;
     setApplied(draft);
     setSearchNonce((n) => n + 1);
+    startSync(); // the list shows saved results straight away; anything new is added when the sync finishes
   };
 
   const clearFilters = () => {
@@ -250,9 +282,9 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
         <div className="sx-head">
           <span className="sx-title">Search transactions</span>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-primary" onClick={() => setShowImportModal(true)}>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowImportModal(true)} title="Upload a bank statement file (CSV or PDF). Everything else is brought in automatically when you search.">
               <UploadCloud size={15} />
-              Import Transactions
+              Upload bank statement
             </button>
             <button type="button" className="btn btn-secondary" onClick={handleExportCSV}>
               <Download size={15} />
@@ -379,6 +411,30 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
         </div>
       </form>
 
+      {/* Background sync status: never blocks the list */}
+      {sync.status === 'syncing' && (
+        <div className="dx-notice" role="status" style={{ marginBottom: 12 }}>
+          <RefreshCw size={15} className="spin-anim" style={{ flexShrink: 0, marginTop: 1 }} />
+          <div>Checking for new transactions… saved ones are shown below.</div>
+        </div>
+      )}
+      {sync.status === 'done' && sync.added > 0 && (
+        <div className="dx-notice" role="status" style={{ marginBottom: 12 }}>
+          <div>Found {sync.added} new transaction{sync.added === 1 ? '' : 's'}; the list and totals include them.</div>
+        </div>
+      )}
+      {sync.status === 'unavailable' && sync.message && (
+        <div className="dx-notice" role="status" style={{ marginBottom: 12 }}>
+          <div>{sync.message}</div>
+        </div>
+      )}
+      {sync.status === 'error' && (
+        <div className="dx-notice warn" role="alert" style={{ marginBottom: 12 }}>
+          <div>Couldn't check for new transactions ({sync.message}). Showing what is already saved.</div>
+          <button type="button" className="btn btn-secondary" onClick={startSync}>Retry</button>
+        </div>
+      )}
+
       {/* What was searched, how many matched, and the totals for exactly those rows */}
       <div className="sx-results" aria-live="polite">
         <b style={{ color: '#fff' }}>
@@ -421,9 +477,9 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
             description={
               filtersActive
                 ? 'Nothing matches all of these filters together. Try widening the dates, shortening the merchant text, or clearing filters.'
-                : 'No transactions yet. Import a statement, sync Gmail, or make a UPI payment with the phone app installed.'
+                : 'No transactions yet. Search again in a moment, upload a bank statement, or make a payment with the phone app installed.'
             }
-            actionText={filtersActive ? 'Clear filters' : 'Import Transactions'}
+            actionText={filtersActive ? 'Clear filters' : 'Upload bank statement'}
             onAction={() => {
               if (filtersActive) clearFilters();
               else setShowImportModal(true);

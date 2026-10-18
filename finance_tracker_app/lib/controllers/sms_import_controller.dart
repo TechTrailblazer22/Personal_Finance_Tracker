@@ -26,6 +26,7 @@ class ImportResult {
     required this.reasons,
     this.unsent = 0,
     this.incompleteReason,
+    this.newBills = 0,
   });
 
   final String windowLabel;
@@ -56,6 +57,9 @@ class ImportResult {
 
   /// Set when [unsent] > 0. Retrying is safe: nothing is duplicated.
   final String? incompleteReason;
+
+  /// Bills found in statement / due-date reminders (these are not transactions).
+  final int newBills;
 
   /// The month a "View in Transactions" shortcut should open: the newest imported item's month.
   String? get viewMonth {
@@ -119,6 +123,9 @@ class SmsImportController extends ChangeNotifier {
   /// The failure is "nothing to import" rather than a fault.
   bool nothingFound = false;
 
+  /// SMS access is not granted (and this run was not allowed to ask for it).
+  bool permissionDenied = false;
+
   ImportResult? result;
 
   // ---- running totals for the import in progress (also what a retry adds to) ----------------------
@@ -126,6 +133,7 @@ class SmsImportController extends ChangeNotifier {
   int _imported = 0;
   int _duplicates = 0;
   int _ignored = 0;
+  int _newBills = 0;
   PeriodSummary _summary = PeriodSummary.empty;
   final List<TxnItem> _items = [];
   final Map<String, int> _reasons = {};
@@ -156,11 +164,12 @@ class SmsImportController extends ChangeNotifier {
 
   Future<void> openAppInfo() => _services.permissions.openAppInfo();
 
-  void _fail(String message, {bool blocked = false, bool empty = false}) {
+  void _fail(String message, {bool blocked = false, bool empty = false, bool denied = false}) {
     phase = ImportPhase.failed;
     errorMessage = message;
     permissionBlocked = blocked;
     nothingFound = empty;
+    permissionDenied = denied;
     progress = null;
     notifyListeners();
   }
@@ -172,14 +181,17 @@ class SmsImportController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> start() async {
+  /// Run the import for [window]. With [askPermission] false (a search syncing quietly in the
+  /// background) a missing permission is reported instead of popping up a system dialog.
+  Future<void> start({bool askPermission = true}) async {
     if (busy) return;
     result = null;
     errorMessage = null;
     permissionBlocked = false;
+    permissionDenied = false;
     nothingFound = false;
     _label = window.label;
-    _scanned = _imported = _duplicates = _ignored = 0;
+    _scanned = _imported = _duplicates = _ignored = _newBills = 0;
     _summary = PeriodSummary.empty;
     _items.clear();
     _reasons.clear();
@@ -190,7 +202,7 @@ class SmsImportController extends ChangeNotifier {
       // 1. Permission
       _step(ImportPhase.askingPermission, 'Checking SMS permission…');
       var sms = await _services.permissions.status(AppPermission.sms);
-      if (sms != PermStatus.granted) sms = await _services.permissions.request(AppPermission.sms);
+      if (sms != PermStatus.granted && askPermission) sms = await _services.permissions.request(AppPermission.sms);
       if (sms == PermStatus.blocked) {
         _fail(
           'Android is blocking SMS access for this app. Open App info, tap the ⋮ menu, choose "Allow restricted settings", then try again.',
@@ -199,7 +211,7 @@ class SmsImportController extends ChangeNotifier {
         return;
       }
       if (sms != PermStatus.granted) {
-        _fail('SMS permission was not allowed. Allow it to import your payment messages.');
+        _fail('SMS permission was not allowed. Allow it to import your payment messages.', denied: true);
         return;
       }
 
@@ -334,6 +346,8 @@ class SmsImportController extends ChangeNotifier {
     _imported += (data['imported'] as num?)?.toInt() ?? 0;
     _duplicates += (data['duplicates'] as num?)?.toInt() ?? 0;
     _ignored += (data['ignored'] as num?)?.toInt() ?? 0;
+    final bills = data['bills'];
+    if (bills is Map) _newBills += (bills['new'] as num?)?.toInt() ?? 0;
     _summary = _summary + PeriodSummary.fromJson(data['summary']);
     foundSoFar = _summary.count;
     for (final e in ((data['reasons'] as Map?) ?? const {}).entries) {
@@ -356,6 +370,7 @@ class SmsImportController extends ChangeNotifier {
       items: List.of(_items),
       reasons: Map.of(_reasons),
       unsent: unsent,
+      newBills: _newBills,
       incompleteReason: unsent > 0
           ? '$unsent message${unsent == 1 ? '' : 's'} could not be sent. $_unsentReason Everything else is saved.'
           : null,
@@ -363,7 +378,7 @@ class SmsImportController extends ChangeNotifier {
     phase = ImportPhase.done;
     progress = 1;
     notifyListeners();
-    if (_imported > 0) _services.notifyDataChanged(); // Home and Transactions reload
+    if (_imported > 0 || _newBills > 0) _services.notifyDataChanged(); // Home and Transactions reload
   }
 
   String _friendly(ApiResponse response) {

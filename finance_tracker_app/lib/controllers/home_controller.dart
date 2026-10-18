@@ -28,7 +28,6 @@ class HomeController extends ChangeNotifier {
   DashboardData? data;
   String? refreshError;
 
-  DateTime? lastCapture;
   bool permissionsOk = true;
   bool serverReachable = true;
 
@@ -63,11 +62,6 @@ class HomeController extends ChangeNotifier {
       permsOk = sms == PermStatus.granted && access == PermStatus.granted;
     } catch (_) {}
 
-    DateTime? capture;
-    try {
-      capture = await _services.captureLog.lastDelivered();
-    } catch (_) {}
-
     if (!_gate.isLatest(id)) return; // a newer refresh superseded this one
 
     if (fresh != null) {
@@ -87,7 +81,6 @@ class HomeController extends ChangeNotifier {
       }
     }
     if (permsOk != null) permissionsOk = permsOk;
-    if (capture != null) lastCapture = capture;
     notifyListeners();
   }
 

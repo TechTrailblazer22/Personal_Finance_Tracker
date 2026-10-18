@@ -36,7 +36,6 @@ final Map<String, ScreenBuilder> screens = {
   'Home': (s) => HomeScreen(
         controller: HomeController(s, clock: () => fixedNow),
         onOpenTransactions: ({String? month}) {},
-        onOpenImport: () {},
         onFixPermissions: () {},
       ),
   'Transactions': (s) => TransactionsScreen(controller: TransactionsController(s, clock: () => fixedNow)),

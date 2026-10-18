@@ -249,6 +249,15 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
         })
     bills_out.sort(key=lambda x: x["days_left"])
 
+    # Subscriptions are derived from the transactions; make sure they are current before reading them
+    try:
+        from src.insights import InsightsEngine
+
+        InsightsEngine(session, user_ids=user_ids).detect_subscriptions(reference_date=today)
+        session.commit()
+    except Exception:  # keep the dashboard up; the last saved result is used
+        session.rollback()
+
     subs = session.scalars(select(Subscription).where(Subscription.user_id.in_(user_ids), Subscription.is_active.is_(True))).all()
 
     def monthly_equivalent(s: Subscription) -> float:
