@@ -11,6 +11,7 @@ import 'package:finance_tracker_app/models/sms_time_window.dart';
 import 'package:finance_tracker_app/services/finance_api.dart';
 import 'package:finance_tracker_app/services/sms_reader.dart';
 import 'package:finance_tracker_app/services/storage_service.dart';
+import 'package:finance_tracker_app/services/transaction_sync.dart';
 import 'package:finance_tracker_app/ui/theme.dart';
 import 'fake_permission_gateway.dart';
 import 'package:flutter/material.dart';
@@ -351,6 +352,7 @@ AppServices buildServices({
   List<Uri>? opened,
   SmsReader? smsReader,
   FakeUploads? uploads,
+  TransactionSyncService Function(AppServices services)? syncFactory,
 }) {
   final storage = StorageService();
   final fake = api ?? FakeFinanceApi();
@@ -366,6 +368,7 @@ AppServices buildServices({
         }),
     captureLog: captureLog ?? FakeCaptureLog(),
     smsReader: smsReader ?? FakeSmsReader(),
+    syncFactory: syncFactory,
     openUrl: (url) async {
       opened?.add(url);
       return true;

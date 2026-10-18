@@ -9,6 +9,7 @@ import 'finance_api.dart';
 import 'permission_service.dart';
 import 'sms_reader.dart';
 import 'storage_service.dart';
+import 'transaction_sync.dart';
 
 /// When the phone last delivered a payment alert (from the on-device activity log).
 abstract class CaptureLog {
@@ -47,7 +48,14 @@ class AppServices {
     required this.captureLog,
     required this.smsReader,
     this.openUrl = _launchExternally,
-  });
+    TransactionSyncService Function(AppServices services)? syncFactory,
+  }) : _syncFactory = syncFactory;
+
+  final TransactionSyncService Function(AppServices services)? _syncFactory;
+
+  /// Brings new payments from the phone's inbox to the server. Shared by Home and Transactions, which
+  /// each ask for what they need and neither waits for the other.
+  late final TransactionSyncService sync = _syncFactory?.call(this) ?? TransactionSyncService(this);
 
   final StorageService storage;
   final FinanceApi api;

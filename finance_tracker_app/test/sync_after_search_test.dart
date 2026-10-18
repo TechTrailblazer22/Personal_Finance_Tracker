@@ -11,6 +11,7 @@ import 'package:finance_tracker_app/services/api_client.dart';
 import 'package:finance_tracker_app/services/app_services.dart';
 import 'package:finance_tracker_app/services/sms_reader.dart';
 import 'package:finance_tracker_app/services/sms_sync_ledger.dart';
+import 'package:finance_tracker_app/services/transaction_sync.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -26,7 +27,7 @@ RawSms payment(int i) => RawSms(sender: 'VM-HDFCBK-S', body: 'Rs $i.00 debited f
 
 /// A phone whose inbox holds [inbox]; each upload is "the server" saving what it receives.
 class Rig {
-  Rig({List<RawSms>? inbox, FakePermissionGateway? perms, FakeFinanceApi? api}) {
+  Rig({List<RawSms>? inbox, FakePermissionGateway? perms, FakeFinanceApi? api, SmsReader? customReader}) {
     resetStorage(secure: signedInSecure(), prefs: signedInPrefs());
     this.api = api ?? FakeFinanceApi();
     reader = FakeSmsReader(inbox ?? [payment(1)]);
@@ -35,7 +36,18 @@ class Rig {
       uploadedBodies.addAll(batch.map((m) => m['body'].toString()));
       return respond(batch, call);
     });
-    services = buildServices(api: this.api, smsReader: reader, uploads: uploads, permissions: gateway);
+    services = buildServices(
+      api: this.api,
+      smsReader: customReader ?? reader,
+      uploads: uploads,
+      permissions: gateway,
+      syncFactory: (s) => TransactionSyncService(
+        s,
+        importer: SmsImportController(s, retryDelay: (_) async {}),
+        ledger: SmsSyncLedger(clock: () => now),
+        clock: () => now,
+      ),
+    );
   }
 
   late final FakeFinanceApi api;
@@ -64,13 +76,7 @@ class Rig {
     };
   }
 
-  TransactionsController controller({SmsSyncLedger? ledger}) => TransactionsController(
-        services,
-        initialMonth: '2026-10',
-        clock: () => now,
-        importer: SmsImportController(services, retryDelay: (_) async {}),
-        ledger: ledger ?? SmsSyncLedger(clock: () => now),
-      );
+  TransactionsController controller() => TransactionsController(services, initialMonth: '2026-10', clock: () => now);
 }
 
 class TxnItemSpec {
@@ -252,18 +258,68 @@ void main() {
     });
   });
 
+  group('clearing the screen and searching again', () {
+    test('re-importing what was already imported creates no duplicates and refills the list', () async {
+      final rig = Rig()..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-10-05'));
+      final c = rig.controller();
+      await c.refresh();
+
+      c.applyFilters(const SearchFilters(dateMode: DateMode.last1));
+      await settle();
+      expect(rig.api.txns.length, 1);
+      expect(c.items.length, 1);
+
+      c.clearResults();
+      expect(c.items, isEmpty);
+      expect(c.cleared, isTrue);
+      expect(rig.api.txns.length, 1); // clearing deleted nothing
+
+      now = now.add(const Duration(minutes: 30)); // long enough for the window to be synced again
+      final uploadsBefore = rig.uploadedBodies.length;
+      c.applyFilters(const SearchFilters(dateMode: DateMode.last1));
+      await settle();
+
+      expect(rig.uploadedBodies.length, greaterThan(uploadsBefore)); // it did fetch the messages again
+      expect(rig.api.txns.length, 1); // the server recognised them
+      expect(c.cleared, isFalse);
+      expect(c.items.map((t) => t.merchant), ['Shop 1']);
+    });
+
+    test('a sync that finishes while the screen is cleared does not refill it', () async {
+      final slow = _SlowReader([payment(1)]);
+      final rig = Rig(customReader: slow)..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-10-05'));
+      final c = rig.controller();
+      await c.refresh();
+
+      c.applyFilters(const SearchFilters(dateMode: DateMode.last1));
+      await pumpEventQueue();
+      c.clearResults();
+      slow.release();
+      await settle();
+
+      expect(rig.api.txns.length, 1); // the sync did its work in the background
+      expect(c.items, isEmpty); // but the screen stays as the user left it
+      expect(c.cleared, isTrue);
+    });
+
+    test('clear drops an answer that was still on its way', () async {
+      final rig = Rig();
+      rig.api.delay = (call) => call == 'transactions' ? const Duration(milliseconds: 50) : Duration.zero;
+      final c = rig.controller();
+      final loading = c.refresh();
+      c.clearResults();
+      await loading;
+      await settle();
+      expect(c.items, isEmpty);
+      expect(c.total, 0);
+    });
+  });
+
   group('overlapping searches', () {
     test('one sync at a time; searches made meanwhile fold into one follow-up for the latest search', () async {
       final slow = _SlowReader([payment(1)]);
-      final rig = Rig();
-      final services = buildServices(api: rig.api, smsReader: slow, uploads: rig.uploads, permissions: rig.gateway);
-      final c = TransactionsController(
-        services,
-        initialMonth: '2026-10',
-        clock: () => now,
-        importer: SmsImportController(services, retryDelay: (_) async {}),
-        ledger: SmsSyncLedger(clock: () => now),
-      );
+      final rig = Rig(customReader: slow);
+      final c = rig.controller();
       await c.refresh();
 
       c.applyFilters(sepSearch); // starts, then waits inside the reader
@@ -455,27 +511,24 @@ void main() {
   });
 
   group('on screen', () {
-    Future<Rig> pump(WidgetTester tester, Rig rig, {_SlowReader? slow}) async {
+    Future<Rig> pump(WidgetTester tester, Rig rig) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 2.5;
       addTearDown(tester.view.reset);
-      final services = slow == null ? rig.services : buildServices(api: rig.api, smsReader: slow, uploads: rig.uploads, permissions: rig.gateway);
-      final controller = TransactionsController(
-        services,
-        initialMonth: '2026-10',
-        clock: () => now,
-        importer: SmsImportController(services, retryDelay: (_) async {}),
-        ledger: SmsSyncLedger(clock: () => now),
-      );
-      await tester.pumpWidget(appHost(services, MediaQuery(data: const MediaQueryData(size: Size(432, 960)), child: TransactionsScreen(controller: controller))));
+      final controller = rig.controller();
+      await tester.pumpWidget(appHost(rig.services, MediaQuery(data: const MediaQueryData(size: Size(432, 960)), child: TransactionsScreen(controller: controller))));
       await tester.pumpAndSettle();
       return rig;
     }
 
     Future<void> search(WidgetTester tester, {String merchant = ''}) async {
+      if (merchant.isNotEmpty) {
+        await tester.enterText(find.byKey(const Key('merchant_field')), merchant);
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.byKey(const Key('search_toggle')));
       await tester.pumpAndSettle();
-      if (merchant.isNotEmpty) await tester.enterText(find.byKey(const Key('merchant_field')), merchant);
       await tester.ensureVisible(find.byKey(const Key('search_button')));
       await tester.tap(find.byKey(const Key('search_button')));
     }
@@ -487,9 +540,9 @@ void main() {
     });
 
     testWidgets('Search Transactions shows progress, then the new transactions, with no other tap', (tester) async {
-      final rig = Rig()..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-10-05'));
       final slow = _SlowReader([payment(1)]);
-      await pump(tester, rig, slow: slow);
+      final rig = Rig(customReader: slow)..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-10-05'));
+      await pump(tester, rig);
 
       await search(tester);
       await tester.pump();
@@ -507,9 +560,9 @@ void main() {
     });
 
     testWidgets('an empty list while looking says so instead of "no matches"', (tester) async {
-      final rig = Rig();
       final slow = _SlowReader([payment(1)]);
-      await pump(tester, rig, slow: slow);
+      final rig = Rig(customReader: slow);
+      await pump(tester, rig);
       await search(tester, merchant: 'zzzz');
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));

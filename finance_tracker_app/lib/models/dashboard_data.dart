@@ -275,7 +275,11 @@ class DashboardData {
     required this.excluded,
     required this.hasTransactions,
     required this.unavailable,
+    this.raw = const {},
   });
+
+  /// The server's answer as received, kept so a copy can be saved and shown again before the next refresh.
+  final Map<String, dynamic> raw;
 
   final String asOf;
   final YearFlow ytd;
@@ -305,6 +309,7 @@ class DashboardData {
     final data = _m(j['data']);
 
     return DashboardData(
+      raw: j,
       asOf: _s(j['as_of']),
       ytd: YearFlow.fromJson(j['ytd']),
       month: MonthFlow.fromJson(j['month']),

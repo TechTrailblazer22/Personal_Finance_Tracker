@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -32,7 +34,6 @@ class _SearchPanelState extends State<SearchPanel> {
   bool _expanded = false;
   int _version = -1;
 
-  final _merchant = TextEditingController();
   final _min = TextEditingController();
   final _max = TextEditingController();
   final _account = TextEditingController();
@@ -49,7 +50,6 @@ class _SearchPanelState extends State<SearchPanel> {
   @override
   void dispose() {
     _c.removeListener(_syncFromController);
-    _merchant.dispose();
     _min.dispose();
     _max.dispose();
     _account.dispose();
@@ -61,7 +61,6 @@ class _SearchPanelState extends State<SearchPanel> {
     if (_version == _c.filtersVersion) return;
     _version = _c.filtersVersion;
     _draft = _c.filters;
-    _merchant.text = _draft.merchant;
     _min.text = _draft.minAmount;
     _max.text = _draft.maxAmount;
     _account.text = _draft.account;
@@ -78,7 +77,7 @@ class _SearchPanelState extends State<SearchPanel> {
 
   void _search() {
     final candidate = _draft.copyWith(
-      merchant: _merchant.text,
+      merchant: _c.merchantText, // the merchant box sits under the summary; this reads what is in it
       minAmount: _min.text,
       maxAmount: _max.text,
       account: _account.text,
@@ -240,14 +239,6 @@ class _SearchPanelState extends State<SearchPanel> {
             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
         ],
-        gap(),
-        TextField(
-          key: const Key('merchant_field'),
-          controller: _merchant,
-          textInputAction: TextInputAction.search,
-          onSubmitted: (_) => _search(),
-          decoration: deco('Merchant / payee', icon: Icons.storefront_outlined, hint: 'Part of a name, e.g. swig'),
-        ),
         gap(),
         Row(
           children: [
@@ -432,6 +423,101 @@ class ResultsHeader extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// The merchant search under the summary box: type to narrow the list, **Clear** to empty the screen.
+///
+/// Clear only resets what is displayed (rows, totals, filters, this text). Nothing stored is deleted, and
+/// the list stays empty until the user searches again.
+class MerchantSearchRow extends StatefulWidget {
+  const MerchantSearchRow({super.key, required this.controller});
+
+  final TransactionsController controller;
+
+  @override
+  State<MerchantSearchRow> createState() => _MerchantSearchRowState();
+}
+
+class _MerchantSearchRowState extends State<MerchantSearchRow> {
+  final _text = TextEditingController();
+  Timer? _debounce;
+  int _version = -1;
+
+  TransactionsController get _c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addListener(_follow);
+    _follow();
+  }
+
+  @override
+  void dispose() {
+    _debounce?.cancel();
+    _c.removeListener(_follow);
+    _text.dispose();
+    super.dispose();
+  }
+
+  /// The list was re-pointed or cleared from elsewhere: show its merchant text here.
+  void _follow() {
+    if (_version == _c.filtersVersion) return;
+    _version = _c.filtersVersion;
+    _debounce?.cancel();
+    if (_text.text != _c.merchantText) _text.text = _c.merchantText;
+  }
+
+  void _changed(String text) {
+    _c.typeMerchant(text);
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 350), () => _c.setMerchant(text));
+    setState(() {}); // shows / hides the clear icon
+  }
+
+  void _submitted(String text) {
+    _debounce?.cancel();
+    _c.setMerchant(text);
+  }
+
+  void _clear() {
+    _debounce?.cancel();
+    FocusManager.instance.primaryFocus?.unfocus();
+    _text.clear(); // programmatic: does not count as typing, so it cannot start a search
+    _c.clearResults();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: TextField(
+            key: const Key('merchant_field'),
+            controller: _text,
+            onChanged: _changed,
+            onSubmitted: _submitted,
+            textInputAction: TextInputAction.search,
+            decoration: const InputDecoration(
+              labelText: 'Merchant',
+              hintText: 'Part of a name, e.g. swig',
+              prefixIcon: Icon(Icons.storefront_outlined),
+              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        OutlinedButton(
+          key: const Key('clear_results_button'),
+          onPressed: _clear,
+          style: OutlinedButton.styleFrom(minimumSize: const Size(72, 52)),
+          child: const Text('Clear'),
+        ),
+      ],
     );
   }
 }

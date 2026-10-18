@@ -1,6 +1,7 @@
 package com.financetracker.finance_tracker_app
 
 import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -10,6 +11,7 @@ import android.provider.Settings
 import android.provider.Telephony
 import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -23,6 +25,41 @@ class MainActivity : FlutterActivity() {
 
     // A runtime-permission request started by the onboarding flow: (manifest permission, reply channel)
     private var pendingPermission: Pair<String, MethodChannel.Result>? = null
+
+    /**
+     * Answers a Dart call at most once. A second reply to the same call throws IllegalStateException
+     * ("Reply already submitted") on the main thread, which is an app crash, so every late or repeated
+     * answer (a result arriving after the Activity was recreated, say) is swallowed here instead.
+     */
+    private fun MethodChannel.Result.replyOnce(value: Any?) {
+        try {
+            success(value)
+        } catch (e: IllegalStateException) {
+            // already answered
+        }
+    }
+
+    /**
+     * Opens a system screen *inside this app's task*, so Back returns here. (Launching Settings with
+     * FLAG_ACTIVITY_NEW_TASK puts it in a separate task, and Back from there can drop the user on the
+     * home screen instead of back in the app.) Returns false when the phone has no such screen.
+     */
+    private fun openSystemScreen(vararg candidates: Intent): Boolean {
+        for (intent in candidates) {
+            try {
+                startActivity(intent)
+                return true
+            } catch (e: ActivityNotFoundException) {
+                // try the next, more generic screen
+            } catch (e: SecurityException) {
+                // OEM restriction: same
+            }
+        }
+        return false
+    }
+
+    private fun appDetailsIntent() =
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
 
     override fun configureFlutterEngine(@NonNull flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -66,6 +103,8 @@ class MainActivity : FlutterActivity() {
                     val name = call.argument<String>("name")
                     if (name == "battery") {
                         result.success(if (isIgnoringBatteryOptimizations()) "granted" else "denied")
+                    } else if (name == "notification_access") {
+                        result.success(if (isNotificationAccessGranted()) "granted" else "denied")
                     } else {
                         val permission = manifestPermission(name)
                         result.success(
@@ -84,24 +123,28 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
-                "openAppSettings" -> {
-                    startActivity(
-                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // "Notification access" list. Opened with startActivity and no result callback: the user's choice
+                // is read back from the system when the app resumes (see notification_access above).
+                "openNotificationAccessSettings" -> {
+                    result.success(
+                        openSystemScreen(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                            appDetailsIntent()
+                        )
                     )
-                    result.success(true)
+                }
+                "openAppSettings" -> {
+                    result.success(openSystemScreen(appDetailsIntent()))
                 }
                 "requestIgnoreBatteryOptimizations" -> {
-                    try {
-                        startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    result.success(
+                        openSystemScreen(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")),
+                            // Some OEM builds do not ship the direct dialog: fall back to the list screen
+                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                            appDetailsIntent()
                         )
-                    } catch (e: Exception) {
-                        // Some OEM builds do not ship the direct dialog: fall back to the list screen
-                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                    result.success(true)
+                    )
                 }
                 else -> {
                     result.notImplemented()
@@ -112,10 +155,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        // An empty result means the request was interrupted (the dialog was dismissed by the system or the
+        // Activity was recreated), not that the user said no
+        val interrupted = grantResults.isEmpty()
+        val granted = !interrupted && grantResults[0] == PackageManager.PERMISSION_GRANTED
         when (requestCode) {
             SMS_PERMISSION_CODE -> {
-                pendingResult?.success(granted)
+                pendingResult?.replyOnce(granted)
                 pendingResult = null
             }
             GENERIC_PERMISSION_CODE -> {
@@ -123,16 +169,30 @@ class MainActivity : FlutterActivity() {
                 pendingPermission = null
                 val status = when {
                     granted -> "granted"
+                    interrupted -> "denied"
                     // No rationale after a refusal means Android will not show the dialog again:
                     // either "don't ask again", or the permission is restricted for sideloaded apps.
                     // Either way the only way forward is App Info settings.
                     !ActivityCompat.shouldShowRequestPermissionRationale(this, pending.first) -> "blocked"
                     else -> "denied"
                 }
-                pending.second.success(status)
+                pending.second.replyOnce(status)
             }
         }
     }
+
+    override fun onDestroy() {
+        // Never leave Dart waiting on a dialog that can no longer answer
+        pendingPermission?.second?.replyOnce("denied")
+        pendingPermission = null
+        pendingResult?.replyOnce(false)
+        pendingResult = null
+        super.onDestroy()
+    }
+
+    /** Whether this app is switched on in Settings > Notification access. A plain system read: no dialog, no result. */
+    private fun isNotificationAccessGranted(): Boolean =
+        NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
 
     private fun isGranted(permission: String): Boolean =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED

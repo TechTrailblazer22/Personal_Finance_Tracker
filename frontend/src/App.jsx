@@ -157,6 +157,23 @@ function DashboardContent() {
     }
   }, [isAuthenticated]);
 
+  // Home brings in new transactions by itself once per sign-in, so its figures never wait for the
+  // Transactions page to be opened. (The server throttles this and reports "unavailable" quietly when
+  // there is no connected source for the account.)
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    api
+      .syncTransactions()
+      .then((res) => {
+        if (!cancelled && Number(res?.new_records_count) > 0) loadGlobalData(true, true);
+      })
+      .catch((err) => console.warn('Background sync notice:', err.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
   // Coming back to Home shows fresh numbers (e.g. after a category was changed or rows were imported)
   useEffect(() => {
     if (isAuthenticated && activePage === 'overview' && lastCountRef.current !== null) {

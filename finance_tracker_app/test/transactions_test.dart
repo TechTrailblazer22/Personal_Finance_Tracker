@@ -386,6 +386,13 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    /// Types into the merchant box under the summary and waits for the pause that applies it.
+    Future<void> typeMerchant(WidgetTester tester, String text) async {
+      await tester.enterText(find.byKey(const Key('merchant_field')), text);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+    }
+
     Future<void> pressSearch(WidgetTester tester) async {
       await tester.ensureVisible(find.byKey(const Key('search_button')));
       await tester.tap(find.byKey(const Key('search_button')));
@@ -403,21 +410,31 @@ void main() {
       expect(find.text('Clear filters'), findsOneWidget);
     });
 
-    testWidgets('nothing is searched while typing: only the button applies the criteria', (tester) async {
+    testWidgets('the merchant box narrows the list after a pause in typing, partial and case-insensitive', (tester) async {
       final result = await pumpScreen(tester);
       final before = result.api.queries.length;
-      await openSearch(tester);
 
-      await tester.enterText(find.byKey(const Key('merchant_field')), 'zom');
+      await tester.enterText(find.byKey(const Key('merchant_field')), 'ZOM');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(result.api.queries.length, before); // still typing: no request yet
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
-      expect(result.api.queries.length, before);
-      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '4 matching transactions'); // list unchanged
 
-      await pressSearch(tester);
-      expect(result.api.queries.last.merchant, 'zom');
+      expect(result.api.queries.last.merchant, 'ZOM');
       expect(find.text('Zomato'), findsOneWidget);
-      expect(find.text('Swiggy', skipOffstage: false), findsNothing);
-      expect(find.byKey(const Key('search_form')), findsNothing); // folds away so the results are visible
+      expect(find.text('Swiggy'), findsNothing);
+      expect(result.api.txns.length, 6); // searching changes nothing that is stored
+      expect(result.api.calls, isNot(contains('markNotATransaction')));
+    });
+
+    testWidgets('a merchant with no match shows an empty result, and emptying the box restores the list', (tester) async {
+      await pumpScreen(tester);
+      await typeMerchant(tester, 'qqqq');
+      expect(find.text('No matches'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '0 matching transactions');
+
+      await typeMerchant(tester, '');
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '4 matching transactions');
     });
 
     testWidgets('shows the match count and the credit / debit / net of exactly the searched rows', (tester) async {
@@ -425,9 +442,7 @@ void main() {
       expect(find.byKey(const Key('match_count')), findsOneWidget);
       expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '4 matching transactions');
 
-      await openSearch(tester);
-      await tester.enterText(find.byKey(const Key('merchant_field')), 'zomato');
-      await pressSearch(tester);
+      await typeMerchant(tester, 'zomato');
       expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '1 matching transaction');
       expect(find.text('₹450.00'), findsWidgets);
       expect(find.text('Summary · October 2026'), findsOneWidget);
@@ -511,9 +526,7 @@ void main() {
 
     testWidgets('Clear filters returns to all time and every transaction', (tester) async {
       final result = await pumpScreen(tester);
-      await openSearch(tester);
-      await tester.enterText(find.byKey(const Key('merchant_field')), 'zomato');
-      await pressSearch(tester);
+      await typeMerchant(tester, 'zomato');
       expect(find.text('Swiggy'), findsNothing);
 
       await openSearch(tester);
@@ -549,9 +562,7 @@ void main() {
 
     testWidgets('a search with no matches offers to clear', (tester) async {
       await pumpScreen(tester);
-      await openSearch(tester);
-      await tester.enterText(find.byKey(const Key('merchant_field')), 'zzzz');
-      await pressSearch(tester);
+      await typeMerchant(tester, 'zzzz');
 
       expect(find.text('No matches'), findsOneWidget);
       expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '0 matching transactions');
@@ -560,6 +571,123 @@ void main() {
       await tester.tap(clear);
       await tester.pumpAndSettle();
       expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
+    });
+
+    testWidgets('layout: summary box, then the merchant search with Clear to its right, then the list', (tester) async {
+      await pumpScreen(tester);
+      final summary = tester.getTopLeft(find.byKey(const Key('match_count'))).dy;
+      final field = find.byKey(const Key('merchant_field'));
+      final clear = find.byKey(const Key('clear_results_button'));
+      final firstRow = tester.getTopLeft(find.text('Electricity')).dy;
+
+      expect(find.text('Clear'), findsOneWidget);
+      expect(summary, lessThan(tester.getTopLeft(field).dy));
+      expect(tester.getTopLeft(field).dy, lessThan(firstRow));
+      // Clear is on the same row as the field, to its right
+      expect(tester.getTopLeft(clear).dx, greaterThan(tester.getTopRight(field).dx));
+      expect((tester.getCenter(clear).dy - tester.getCenter(field).dy).abs(), lessThan(8));
+    });
+
+    group('Clear', () {
+      testWidgets('empties the screen: no rows, zero totals, empty search; the controls stay', (tester) async {
+        final result = await pumpScreen(tester);
+        await typeMerchant(tester, 'zom');
+        final queriesBefore = result.api.queries.length;
+
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Zomato'), findsNothing);
+        expect(find.byKey(const Key('cleared_state')), findsOneWidget);
+        expect(find.text('Results cleared'), findsOneWidget);
+        expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '0 matching transactions');
+        expect(find.text('₹0.00'), findsWidgets);
+        expect(tester.widget<TextField>(find.byKey(const Key('merchant_field'))).controller!.text, '');
+        expect(find.byKey(const Key('clear_results_button')), findsOneWidget);
+        expect(find.byKey(const Key('search_toggle')), findsOneWidget);
+        expect(result.api.queries.length, queriesBefore); // nothing was fetched to do this
+      });
+
+      testWidgets('does not delete anything: the stored transactions are untouched', (tester) async {
+        final result = await pumpScreen(tester);
+        final stored = result.api.txns.map((t) => t.id).toList();
+
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+
+        expect(result.api.txns.map((t) => t.id), stored);
+        for (final call in ['markNotATransaction', 'clearSmsImports', 'updateCategory']) {
+          expect(result.api.calls, isNot(contains(call)));
+        }
+        expect(find.textContaining('none of your transactions were deleted'), findsOneWidget);
+      });
+
+      testWidgets('the list stays empty when other things change; only a new search refills it', (tester) async {
+        final result = await pumpScreen(tester);
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+        final queries = result.api.queries.length;
+
+        result.services.notifyDataChanged(); // a sync finished, a bill was paid...
+        await tester.pumpAndSettle();
+        expect(find.text('Zomato'), findsNothing);
+        expect(result.api.queries.length, queries);
+      });
+
+      testWidgets('Search Transactions brings the transactions back afterwards, from the form', (tester) async {
+        final result = await pumpScreen(tester);
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+
+        await openSearch(tester);
+        await pressSearch(tester);
+
+        expect(find.byKey(const Key('cleared_state')), findsNothing);
+        expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
+        expect(result.api.txns.length, 6); // still exactly the same records: nothing was duplicated
+      });
+
+      testWidgets('the one-tap Search Transactions in the cleared state works too', (tester) async {
+        await pumpScreen(tester);
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(FilledButton, 'Search Transactions'));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('cleared_state')), findsNothing);
+        expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
+      });
+
+      testWidgets('typing a merchant after clearing is a new search', (tester) async {
+        await pumpScreen(tester);
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+        await typeMerchant(tester, 'zomato');
+        expect(find.text('Zomato'), findsOneWidget);
+        expect(find.byKey(const Key('cleared_state')), findsNothing);
+      });
+
+      testWidgets('pulling down to refresh also brings results back', (tester) async {
+        final result = await pumpScreen(tester);
+        await tester.tap(find.byKey(const Key('clear_results_button')));
+        await tester.pumpAndSettle();
+        await tester.fling(find.byType(Scrollable).first, const Offset(0, 400), 1000);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('cleared_state')), findsNothing);
+        expect(result.api.queries.length, greaterThan(1));
+      });
+
+      testWidgets('an answer still on its way when Clear is pressed does not refill the screen', (tester) async {
+        final api = ledger()..delay = (call) => call == 'transactions' ? const Duration(milliseconds: 300) : Duration.zero;
+        await pumpScreen(tester, api: api);
+        await tester.enterText(find.byKey(const Key('merchant_field')), 'zom');
+        await tester.pump(const Duration(milliseconds: 400)); // the request goes out...
+        await tester.tap(find.byKey(const Key('clear_results_button'))); // ...and Clear comes first
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pumpAndSettle();
+        expect(find.text('Zomato'), findsNothing);
+        expect(find.byKey(const Key('cleared_state')), findsOneWidget);
+      });
     });
 
     testWidgets('a connection failure shows a retry that works', (tester) async {

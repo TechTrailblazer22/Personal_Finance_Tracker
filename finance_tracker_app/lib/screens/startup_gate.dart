@@ -7,12 +7,14 @@ import '../services/permission_service.dart';
 import 'auth_screen.dart';
 import 'main_shell.dart';
 import 'onboarding_screen.dart';
+import '../services/onboarding_controller.dart';
 
 /// Decides what a launch shows:
 ///
 /// * not signed in            -> [AuthScreen]
-/// * signed in, not set up    -> [OnboardingScreen] (until required permissions are granted, or skipped)
-/// * signed in and set up     -> [MainShell]
+/// * signed in, first launch -> [OnboardingScreen] (until Continue or Skip)
+/// * signed in, any later launch -> [MainShell], whatever was granted or refused: permissions are
+///   optional features, and Home reports what is missing instead of being gated behind it
 class StartupGate extends StatefulWidget {
   const StartupGate({super.key, this.gateway, this.home});
 
@@ -29,6 +31,15 @@ class _StartupGateState extends State<StartupGate> {
   Future<bool>? _needsOnboarding;
   bool _finished = false;
 
+  // Built once: the gate rebuilds whenever the session changes, and the first-run flow must not restart with it
+  late final OnboardingController? _onboarding = widget.gateway == null ? null : OnboardingController(widget.gateway!);
+
+  @override
+  void dispose() {
+    _onboarding?.dispose();
+    super.dispose();
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -41,15 +52,19 @@ class _StartupGateState extends State<StartupGate> {
   Future<bool> _decide(AppServices services) async {
     try {
       if (await services.storage.isOnboardingSkipped()) return false;
+      // Asked once already (even if the app was closed, or crashed, right after): do not gate Home again
+      if (await services.storage.isOnboardingShown()) return false;
       final gateway = widget.gateway ?? services.permissions;
-      final sms = await gateway.status(AppPermission.sms);
-      final access = await gateway.status(AppPermission.notificationAccess);
+      final sms = await gateway.status(AppPermission.sms).timeout(_readTimeout);
+      final access = await gateway.status(AppPermission.notificationAccess).timeout(_readTimeout);
       return !(sms == PermStatus.granted && access == PermStatus.granted);
     } catch (_) {
-      // If the state cannot be read, onboarding is the safe screen: it re-checks and asks again
-      return true;
+      // The state cannot be read. Do not hold the user on a spinner or a gate: Home explains any gap.
+      return false;
     }
   }
+
+  static const _readTimeout = Duration(seconds: 5);
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +91,7 @@ class _StartupGateState extends State<StartupGate> {
                 }
                 if (!snapshot.data!) return widget.home ?? const MainShell();
                 return OnboardingScreen(
+                  controller: _onboarding,
                   storage: services.storage,
                   onFinished: () => setState(() => _finished = true),
                 );

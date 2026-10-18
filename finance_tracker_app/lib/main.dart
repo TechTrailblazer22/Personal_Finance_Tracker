@@ -7,28 +7,36 @@ import 'services/background_worker.dart';
 import 'services/notification_handler.dart';
 import 'ui/theme.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // 1. Initialize WorkManager background worker
+  // The first screen must never wait on optional machinery: draw the app first, then bring the
+  // background features up. A failure or a slow start in either is logged and the app carries on.
+  runApp(FinanceTrackerApp(services: AppServices.create()));
+  _startBackgroundFeatures();
+}
+
+Future<void> _startBackgroundFeatures() async {
+  // 1. WorkManager: retries uploads that were queued offline
   try {
-    await BackgroundWorkerService.initialize();
-    await BackgroundWorkerService.schedulePeriodicQueueSync();
+    await BackgroundWorkerService.initialize().timeout(const Duration(seconds: 15));
+    await BackgroundWorkerService.schedulePeriodicQueueSync().timeout(const Duration(seconds: 15));
   } catch (e) {
     debugPrint('BackgroundWorker initialization warning: $e');
   }
 
-  // 2. Set up notification listener stream
+  // 2. Live payment alerts. Only subscribes; it does not need the permission to be granted yet
   final notificationHandler = NotificationHandler();
   try {
-    NotificationListenerService.notificationsStream.listen((event) {
-      notificationHandler.handleNotification(event);
-    });
+    NotificationListenerService.notificationsStream.listen(
+      (event) {
+        notificationHandler.handleNotification(event);
+      },
+      onError: (Object e) => debugPrint('Notification stream warning: $e'),
+    );
   } catch (e) {
     debugPrint('NotificationListener stream setup warning: $e');
   }
-
-  runApp(FinanceTrackerApp(services: AppServices.create()));
 }
 
 class FinanceTrackerApp extends StatelessWidget {

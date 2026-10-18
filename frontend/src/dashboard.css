@@ -185,3 +185,7 @@
 @media (prefers-reduced-motion: reduce) {
   .dx-bar, .dx-meter > span { transition: none; }
 }
+
+/* Merchant search under the summary box, with Clear to its right */
+.sx-merchant-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 18px; }
+.sx-merchant-row .btn { flex-shrink: 0; }

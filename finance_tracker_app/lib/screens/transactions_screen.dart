@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../controllers/home_controller.dart' show LoadStatus;
 import '../controllers/transactions_controller.dart';
 import '../models/finance_models.dart';
+import '../models/search_filters.dart';
 import '../services/app_services.dart';
 import '../ui/format.dart';
 import '../ui/txn_tile.dart';
@@ -252,16 +253,26 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   }
 
   List<Widget> _results(BuildContext context, TransactionsController c, ThemeData theme) {
+    // Order on screen: summary box, merchant search (with Clear), then the list. The search row stays
+    // put in every state, so it can always be used to start over.
+    final search = MerchantSearchRow(key: const ValueKey('merchant_row'), controller: c);
+
     switch (c.status) {
       case LoadStatus.loading:
-        return const [
-          Column(
+        return [
+          const Column(
             key: Key('transactions_loading'),
-            children: [SkeletonBox(height: 96), SizedBox(height: 16), SkeletonBox(height: 220)],
+            children: [SkeletonBox(height: 96), SizedBox(height: 16)],
           ),
+          search,
+          const SizedBox(height: 16),
+          const SkeletonBox(height: 220),
         ];
       case LoadStatus.error:
-        return [SizedBox(height: 380, child: ErrorState(message: c.error ?? 'Please try again.', onRetry: c.refresh))];
+        return [
+          search,
+          SizedBox(height: 380, child: ErrorState(message: c.error ?? 'Please try again.', onRetry: c.refresh)),
+        ];
       case LoadStatus.ready:
         break;
     }
@@ -270,24 +281,35 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     return [
       ResultsHeader(total: c.total, periodLabel: c.periodLabel, child: SummaryRow(summary: c.summary)),
       const SizedBox(height: 12),
+      search,
+      const SizedBox(height: 12),
       if (days.isEmpty)
         SizedBox(
           height: 380,
-          child: EmptyState(
-            icon: Icons.receipt_long_outlined,
-            title: c.syncing
-                ? 'Looking for transactions…'
-                : c.filtersActive
-                    ? 'No matches'
-                    : 'No transactions for ${c.periodLabel}',
-            message: c.syncing
-                ? 'Checking your messages. Anything found will appear here by itself.'
-                : c.filtersActive
-                    ? 'Nothing matches all of these filters together. Widen the dates, shorten the merchant text, or clear filters.'
-                    : 'Search again to check your messages for new transactions, or add one yourself with the Add button.',
-            actionLabel: c.syncing || !c.filtersActive ? null : 'Clear filters',
-            onAction: c.syncing || !c.filtersActive ? null : c.clearFilters,
-          ),
+          child: c.cleared
+              ? EmptyState(
+                  key: const Key('cleared_state'),
+                  icon: Icons.playlist_remove,
+                  title: 'Results cleared',
+                  message: 'This only clears the screen: none of your transactions were deleted. Search again to bring them back.',
+                  actionLabel: 'Search Transactions',
+                  onAction: () => c.applyFilters(SearchFilters.none),
+                )
+              : EmptyState(
+                  icon: Icons.receipt_long_outlined,
+                  title: c.syncing
+                      ? 'Looking for transactions…'
+                      : c.filtersActive
+                          ? 'No matches'
+                          : 'No transactions for ${c.periodLabel}',
+                  message: c.syncing
+                      ? 'Checking your messages. Anything found will appear here by itself.'
+                      : c.filtersActive
+                          ? 'Nothing matches all of these filters together. Widen the dates, shorten the merchant text, or clear filters.'
+                          : 'Search again to check your messages for new transactions, or add one yourself with the Add button.',
+                  actionLabel: c.syncing || !c.filtersActive ? null : 'Clear filters',
+                  onAction: c.syncing || !c.filtersActive ? null : c.clearFilters,
+                ),
         ),
       for (final day in days) ...[
         Padding(

@@ -43,6 +43,13 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
   const [draft, setDraft] = useState(DEFAULT_FILTERS);
   const [applied, setApplied] = useState(DEFAULT_FILTERS);
   const [searchNonce, setSearchNonce] = useState(0);
+  // Merchant box under the summary. It filters the list as you type (after a short pause); Clear empties the screen.
+  const [merchantText, setMerchantText] = useState('');
+  const merchantTimer = React.useRef(null);
+  // Set by Clear: the screen shows nothing until the next search. Nothing stored is touched.
+  const [cleared, setCleared] = useState(false);
+  const clearedRef = React.useRef(false);
+  const seenNonce = React.useRef(0);
   const [errors, setErrors] = useState({});
   const [appliedLabel, setAppliedLabel] = useState('All time');
 
@@ -119,6 +126,8 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
   const queryParams = (filters, extra = {}) => ({ ...filtersToParams(filters), limit: PAGE_SIZE, ...extra });
 
   const loadTransactions = async (silent = false) => {
+    clearedRef.current = false;
+    setCleared(false);
     const requestId = requestGate.current.begin();
     try {
       if (!silent) setLoading(true);
@@ -142,7 +151,9 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
     }
   };
 
-  reloadLatest.current = () => loadTransactions(true);
+  reloadLatest.current = () => {
+    if (!clearedRef.current) loadTransactions(true);
+  };
 
   // Appends the next page. Filters are the same as the first page, so rows never repeat or skip.
   const loadMore = async () => {
@@ -162,27 +173,67 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
     }
   };
 
-  // Live updates arrive through refreshKey, which App bumps when the transaction count changes
+  // Live updates arrive through refreshKey, which App bumps when the transaction count changes.
+  // A screen the user cleared stays cleared until they search again (a new searchNonce).
   useEffect(() => {
+    if (clearedRef.current && seenNonce.current === searchNonce) return;
+    seenNonce.current = searchNonce;
     loadTransactions();
   }, [searchNonce, refreshKey]);
 
   const runSearch = (event) => {
     event?.preventDefault();
-    const found = validateFilters(draft);
+    clearTimeout(merchantTimer.current);
+    const candidate = { ...draft, merchant: merchantText };
+    const found = validateFilters(candidate);
     setErrors(found);
     if (Object.keys(found).length > 0) return;
-    setApplied(draft);
+    setDraft(candidate);
+    setApplied(candidate);
     setSearchNonce((n) => n + 1);
     startSync(); // the list shows saved results straight away; anything new is added when the sync finishes
   };
 
   const clearFilters = () => {
+    clearTimeout(merchantTimer.current);
+    setMerchantText('');
     setDraft(DEFAULT_FILTERS);
     setApplied(DEFAULT_FILTERS);
     setErrors({});
     setSearchNonce((n) => n + 1);
   };
+
+  // Typing in the merchant box narrows the list a moment after typing stops. No sync, nothing stored changes.
+  const onMerchantChange = (text) => {
+    setMerchantText(text);
+    clearTimeout(merchantTimer.current);
+    merchantTimer.current = setTimeout(() => {
+      setDraft((d) => ({ ...d, merchant: text }));
+      setApplied((a) => ({ ...a, merchant: text }));
+      setSearchNonce((n) => n + 1);
+    }, 350);
+  };
+
+  // Clear: empty what is shown (rows, totals, filters, merchant text). Display only: no stored transaction,
+  // account or connection is touched, and nothing is fetched until the next search.
+  const clearResults = () => {
+    clearTimeout(merchantTimer.current);
+    requestGate.current.begin(); // an answer still on its way must not refill the screen
+    clearedRef.current = true;
+    seenNonce.current = searchNonce;
+    setCleared(true);
+    setMerchantText('');
+    setDraft(DEFAULT_FILTERS);
+    setApplied(DEFAULT_FILTERS);
+    setErrors({});
+    setTransactions([]);
+    setPeriodSummary(null);
+    setTotalCount(0);
+    setLoading(false);
+    setLoadError('');
+  };
+
+  useEffect(() => () => clearTimeout(merchantTimer.current), []);
 
   const draftChanged = JSON.stringify(draft) !== JSON.stringify(applied);
 
@@ -331,21 +382,6 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
             </>
           )}
 
-          <Field id="sx-merchant" label="Merchant / payee" wide>
-            <div className="search-input-box">
-              <Search size={16} className="search-icon-inside" />
-              <input
-                id="sx-merchant"
-                type="text"
-                className="form-input"
-                placeholder="Part of a name, e.g. swig"
-                value={draft.merchant}
-                onChange={(e) => setField('merchant', e.target.value)}
-                autoComplete="off"
-              />
-            </div>
-          </Field>
-
           <Field id="sx-type" label="Type">
             <select id="sx-type" className="form-select" value={draft.type} onChange={(e) => setField('type', e.target.value)}>
               <option value="All">All types</option>
@@ -445,8 +481,11 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
 
       {!loadError && (
         <div style={{ opacity: loading ? 0.55 : 1, transition: 'opacity 0.15s' }}>
-          <PeriodSummary summary={periodSummary} label={appliedLabel} />
-          {periodSummary && (
+          <PeriodSummary
+            summary={cleared ? { total_credit: 0, total_debit: 0, net: 0, credit_count: 0, debit_count: 0, total_invested: 0 } : periodSummary}
+            label={cleared ? 'Cleared' : appliedLabel}
+          />
+          {periodSummary && !cleared && (
             <div className="dx-muted" style={{ fontSize: '0.72rem', margin: '-8px 0 16px 4px' }}>
               Totals cover every matching transaction, including transfers and card payments. The Home dashboard leaves those out.
             </div>
@@ -454,9 +493,43 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
         </div>
       )}
 
+      {/* Merchant search, directly under the summary box. Clear only empties the screen. */}
+      <div className="sx-merchant-row">
+        <div className="search-input-box" style={{ flex: 1 }}>
+          <Search size={16} className="search-icon-inside" />
+          <input
+            id="sx-merchant"
+            type="text"
+            className="form-input"
+            style={{ width: '100%' }}
+            placeholder="Search merchant, e.g. swig"
+            aria-label="Merchant"
+            value={merchantText}
+            onChange={(e) => onMerchantChange(e.target.value)}
+            autoComplete="off"
+          />
+        </div>
+        <button type="button" className="btn btn-secondary" onClick={clearResults} title="Empty the list. Nothing is deleted.">
+          Clear
+        </button>
+      </div>
+
       {/* Transactions Table */}
       <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
-        {loading ? (
+        {cleared ? (
+          <EmptyState
+            icon={Receipt}
+            title="Results cleared"
+            description="This only clears the screen: none of your transactions were deleted. Search again to bring them back."
+            actionText="Search Transactions"
+            onAction={() => {
+              setDraft(DEFAULT_FILTERS);
+              setApplied(DEFAULT_FILTERS);
+              setSearchNonce((n) => n + 1);
+              startSync();
+            }}
+          />
+        ) : loading ? (
           <div style={{ padding: '16px 20px' }}>
             <SkeletonTable rows={8} columns={8} />
           </div>
@@ -592,7 +665,7 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
       </div>
 
       {/* Every row is reachable: the list loads a page at a time */}
-      {!loading && transactions.length > 0 && (
+      {!loading && !cleared && transactions.length > 0 && (
         <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '14px', padding: '16px', color: '#94a3b8', fontSize: '0.82rem' }}>
           <span>Showing <b>{transactions.length}</b> of <b>{totalCount}</b></span>
           {transactions.length < totalCount && (

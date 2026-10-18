@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../controllers/home_controller.dart';
 import '../models/dashboard_data.dart';
 import '../services/app_services.dart';
+import '../ui/format.dart';
 import '../ui/widgets.dart';
 import 'home_widgets.dart';
 
@@ -26,7 +27,7 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   HomeController? _controller;
   AppServices? _services;
 
@@ -37,15 +38,22 @@ class _HomeScreenState extends State<HomeScreen> {
       _services = ServicesScope.of(context);
       _controller = widget.controller ?? HomeController(_services!);
       _controller!.addListener(_onChanged);
-      _services!.dataVersion.addListener(_reload);
-      _controller!.load();
+      WidgetsBinding.instance.addObserver(this);
+      // Home loads its own figures from the moment it appears; nothing here waits on the Transactions tab
+      _controller!.start();
     }
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from Settings or from another app: re-read permissions, refresh figures if they have gone stale
+    if (state == AppLifecycleState.resumed && mounted) _controller?.onAppResumed();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller?.removeListener(_onChanged);
-    _services?.dataVersion.removeListener(_reload);
     if (widget.controller == null) _controller?.dispose();
     super.dispose();
   }
@@ -53,8 +61,6 @@ class _HomeScreenState extends State<HomeScreen> {
   void _onChanged() {
     if (mounted) setState(() {});
   }
-
-  void _reload() => _controller?.load();
 
   Future<void> _openDashboard() async {
     final services = _services!;
@@ -152,6 +158,16 @@ class _HomeScreenState extends State<HomeScreen> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         ..._status(c),
+        if (c.fromCache) ...[
+          InfoBanner(
+            key: const Key('cached_banner'),
+            message: c.cachedAt == null
+                ? 'Showing the figures saved on this phone. Updating…'
+                : 'Showing the figures saved ${timeAgo(c.cachedAt!)}. Updating…',
+            icon: Icons.history,
+          ),
+          gap,
+        ],
         if (c.refreshError != null) ...[
           InfoBanner(
             key: const Key('stale_banner'),

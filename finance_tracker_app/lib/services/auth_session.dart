@@ -24,9 +24,20 @@ class AuthSession extends ChangeNotifier {
   bool get isSignedIn => _status == SessionStatus.signedIn;
 
   /// Read the saved session at app start.
+  ///
+  /// Whatever happens, this ends in "signed in" or "signed out": a storage that cannot be read (a
+  /// Keystore error after a restore or reinstall, a platform call that never answers) must not leave
+  /// the app on its start-up spinner forever.
   Future<void> restore() async {
-    final token = await _storage.getSessionToken();
-    final user = await _storage.getSessionUser();
+    SessionUser? user;
+    String? token;
+    try {
+      token = await _storage.getSessionToken().timeout(const Duration(seconds: 8));
+      user = await _storage.getSessionUser().timeout(const Duration(seconds: 8));
+    } catch (_) {
+      token = null;
+      user = null;
+    }
     if (token != null && user != null) {
       _user = user;
       _status = SessionStatus.signedIn;

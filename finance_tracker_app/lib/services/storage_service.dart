@@ -45,8 +45,10 @@ class StorageService {
   static const _allowedAppsKey = 'finance_tracker_allowed_apps';
   static const _userEmailKey = 'finance_tracker_user_email';
   static const _onboardingSkippedKey = 'finance_tracker_onboarding_skipped';
+  static const _onboardingShownKey = 'finance_tracker_onboarding_shown';
   static const _sessionTokenKey = 'finance_tracker_session_token';
   static const _sessionUserKey = 'finance_tracker_session_user';
+  static const _dashboardCacheKey = 'finance_tracker_dashboard_cache';
 
   // Values baked into a build with --dart-define, so a client build needs no manual setup
   static const _builtInServerUrl = String.fromEnvironment('SERVER_URL');
@@ -100,8 +102,32 @@ class StorageService {
   /// Sign out. The offline queue is deliberately untouched so nothing captured is lost.
   Future<void> clearSession() async {
     await _secureStorage.delete(key: _sessionTokenKey);
+    await _secureStorage.delete(key: _dashboardCacheKey); // one person's figures never show for the next
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_sessionUserKey);
+  }
+
+  /// The last dashboard the server sent, kept (encrypted) so Home can show it at once on the next launch.
+  /// Returns null when there is none, it belongs to another account, or it cannot be read.
+  Future<({Map<String, dynamic> data, DateTime savedAt})?> getDashboardCache(String account) async {
+    try {
+      final raw = await _secureStorage.read(key: _dashboardCacheKey);
+      if (raw == null) return null;
+      final decoded = jsonDecode(raw) as Map;
+      if (decoded['account'] != account) return null;
+      return (data: Map<String, dynamic>.from(decoded['data'] as Map), savedAt: DateTime.fromMillisecondsSinceEpoch((decoded['saved_at'] as num).toInt()));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveDashboardCache(String account, Map<String, dynamic> data, DateTime savedAt) async {
+    try {
+      await _secureStorage.write(
+        key: _dashboardCacheKey,
+        value: jsonEncode({'account': account, 'saved_at': savedAt.millisecondsSinceEpoch, 'data': data}),
+      );
+    } catch (_) {} // losing the offline copy only costs a slower first paint
   }
 
   /// Credential for uploading payments: the user's session token, else the older shared API token.
@@ -123,6 +149,19 @@ class StorageService {
   Future<bool> isOnboardingSkipped() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_onboardingSkippedKey) ?? false;
+  }
+
+  /// Whether the first-run permission screen has already done its asking once. After that the app opens
+  /// straight to Home on every launch (Home itself says when a permission is missing), so a refused or
+  /// postponed permission can never keep the user out of the app.
+  Future<bool> isOnboardingShown() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_onboardingShownKey) ?? false;
+  }
+
+  Future<void> setOnboardingShown(bool shown) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_onboardingShownKey, shown);
   }
 
   Future<void> setOnboardingSkipped(bool skipped) async {

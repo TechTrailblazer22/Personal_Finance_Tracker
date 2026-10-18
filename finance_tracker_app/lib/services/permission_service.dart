@@ -1,5 +1,4 @@
 import 'package:flutter/services.dart';
-import 'package:notification_listener_service/notification_listener_service.dart';
 
 import '../models/permission_state.dart';
 
@@ -27,34 +26,51 @@ class AndroidPermissionGateway implements PermissionGateway {
         _ => PermStatus.denied,
       };
 
+  /// A permission check is a quick read; if the platform does not answer, say "not granted" rather than hang.
+  static const _readTimeout = Duration(seconds: 5);
+
   @override
   Future<PermStatus> status(AppPermission permission) async {
-    if (permission == AppPermission.notificationAccess) {
-      return await NotificationListenerService.isPermissionGranted() ? PermStatus.granted : PermStatus.denied;
+    try {
+      final raw = await _channel
+          .invokeMethod<String>('permissionStatus', {'name': permission.nativeName})
+          .timeout(_readTimeout);
+      return _parse(raw);
+    } catch (_) {
+      return PermStatus.denied;
     }
-    final raw = await _channel.invokeMethod<String>('permissionStatus', {'name': permission.nativeName});
-    return _parse(raw);
   }
 
   @override
   Future<PermStatus> request(AppPermission permission) async {
-    switch (permission) {
-      case AppPermission.notificationAccess:
-        // Opens the system "Notification access" list; the result is read when the user returns
-        await NotificationListenerService.requestPermission();
-        return status(permission);
-      case AppPermission.battery:
-        await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
-        return status(permission);
-      case AppPermission.sms:
-      case AppPermission.postNotifications:
-        final raw = await _channel.invokeMethod<String>('requestPermission', {'name': permission.nativeName});
-        return _parse(raw);
+    try {
+      switch (permission) {
+        case AppPermission.notificationAccess:
+          // Opens the system "Notification access" list and returns at once. The user's choice is read
+          // back when the app resumes. (The listener plugin's own requestPermission waits for an Activity
+          // result and answers the same call twice, which crashed the app when the user pressed Back.)
+          await _channel.invokeMethod<bool>('openNotificationAccessSettings');
+          return await status(permission);
+        case AppPermission.battery:
+          await _channel.invokeMethod<bool>('requestIgnoreBatteryOptimizations');
+          return await status(permission);
+        case AppPermission.sms:
+        case AppPermission.postNotifications:
+          final raw = await _channel.invokeMethod<String>('requestPermission', {'name': permission.nativeName});
+          return _parse(raw);
+      }
+    } on PlatformException {
+      // "Another request is in progress", no such settings screen, ...: report the current state
+      return status(permission);
     }
   }
 
   @override
   Future<void> openAppInfo() async {
-    await _channel.invokeMethod<bool>('openAppSettings');
+    try {
+      await _channel.invokeMethod<bool>('openAppSettings');
+    } on PlatformException {
+      // nothing more can be done from here
+    }
   }
 }

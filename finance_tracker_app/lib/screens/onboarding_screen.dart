@@ -31,17 +31,25 @@ class OnboardingScreen extends StatefulWidget {
 }
 
 class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBindingObserver {
-  late final OnboardingController _controller =
-      widget.controller ?? OnboardingController(AndroidPermissionGateway());
+  late final OnboardingController _controller;
   late final StorageService _storage = widget.storage ?? StorageService();
 
   @override
   void initState() {
     super.initState();
+    // The app's one permission gateway (a fake in tests) unless a controller was handed in
+    _controller = widget.controller ??
+        OnboardingController(context.getInheritedWidgetOfExactType<ServicesScope>()?.services.permissions ?? AndroidPermissionGateway());
     WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onChanged);
     // Ask straight away: the system SMS dialog appears as soon as the screen is up
-    WidgetsBinding.instance.addPostFrameCallback((_) => _controller.runFirstOpenSequence());
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _controller.runFirstOpenSequence();
+      // The asking has been done once: later launches go straight to Home even if something was refused
+      try {
+        await _storage.setOnboardingShown(true);
+      } catch (_) {}
+    });
   }
 
   @override
@@ -59,7 +67,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // Back from a system settings screen: re-check and continue where we left off
-    if (state == AppLifecycleState.resumed) _controller.onAppResumed();
+    if (state == AppLifecycleState.resumed && mounted) _controller.onAppResumed();
   }
 
   Future<void> _continue() async {
