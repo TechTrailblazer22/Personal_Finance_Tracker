@@ -1,73 +1,111 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Download, RefreshCw, Calendar, Receipt, UploadCloud, Ban, Trash2 } from 'lucide-react';
+import { Search, Download, RefreshCw, Calendar, Receipt, UploadCloud, Ban, Trash2, X, WifiOff } from 'lucide-react';
 import SourceBadge from '../components/SourceBadge';
 import EmptyState from '../components/EmptyState';
 import { SkeletonTable } from '../components/Skeleton';
 import StatementUploadModal from '../components/StatementUploadModal';
 import PeriodSummary from '../components/PeriodSummary';
 import { createLatestGate } from '../utils/latestRequest';
+import { inr } from '../utils/money';
+import {
+  DATE_MODES,
+  DEFAULT_FILTERS,
+  MONTH_NAMES,
+  describeDate,
+  describeFilters,
+  filtersToParams,
+  hasActiveFilters,
+  validateFilters,
+  yearOptions,
+} from '../utils/searchFilters';
 import { api } from '../api';
-
-// Last 24 calendar months, newest first, as { value: 'YYYY-MM', label: 'September 2026' }
-function recentMonthOptions(count = 24) {
-  const now = new Date();
-  return Array.from({ length: count }, (_, i) => {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    return { value, label: d.toLocaleString('en-IN', { month: 'long', year: 'numeric' }) };
-  });
-}
+import '../dashboard.css';
 
 const PAGE_SIZE = 100;
 
-export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onOpenPayee }) {
+function Field({ id, label, error, wide, children }) {
+  return (
+    <div className={`sx-field${error ? ' invalid' : ''}${wide ? ' sx-wide' : ''}`}>
+      <label htmlFor={id}>{label}</label>
+      {children}
+      {error && <span className="sx-error" id={`${id}-error`} role="alert">{error}</span>}
+    </div>
+  );
+}
+
+export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onOpenPayee, pendingImport, onImportHandled }) {
   const [transactions, setTransactions] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
 
-  // Filter states
-  const [searchQuery, setSearchQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState('All');
-  const [categoryFilter, setCategoryFilter] = useState('All');
-  const [sourceFilter, setSourceFilter] = useState('All');
-  const [monthFilter, setMonthFilter] = useState('All');
+  // What the user is typing (draft) is only used for a search when "Search Transactions" is pressed (applied)
+  const [draft, setDraft] = useState(DEFAULT_FILTERS);
+  const [applied, setApplied] = useState(DEFAULT_FILTERS);
+  const [searchNonce, setSearchNonce] = useState(0);
+  const [errors, setErrors] = useState({});
+  const [appliedLabel, setAppliedLabel] = useState('All time');
+
   const [periodSummary, setPeriodSummary] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
-  const monthOptions = React.useMemo(() => recentMonthOptions(), []);
+  const years = React.useMemo(() => yearOptions(), []);
   // Only the newest request may update the screen (slow old responses must not overwrite newer ones)
   const requestGate = React.useRef(createLatestGate());
   const [updatingId, setUpdatingId] = useState(null);
   const [removingId, setRemovingId] = useState(null);
   const [showImportModal, setShowImportModal] = useState(false);
 
+  // "Import Transactions" on the Home page lands here with the import panel already open
+  useEffect(() => {
+    if (pendingImport) {
+      setShowImportModal(true);
+      onImportHandled?.();
+    }
+  }, [pendingImport]);
+
   const handleImportSuccess = (res) => {
     loadTransactions();
     onShowToast?.(res?.message || `Successfully imported ${res?.imported_count || 0} transactions`, 'success');
   };
 
+  const setField = (name, value) => {
+    setDraft((prev) => ({ ...prev, [name]: value }));
+    setErrors((prev) => (prev[name] ? { ...prev, [name]: undefined } : prev));
+  };
+
+  const chooseDateMode = (mode) => {
+    setDraft((prev) => {
+      const now = new Date();
+      const next = { ...prev, dateMode: mode };
+      if (mode === 'month' && !prev.month) {
+        next.month = String(now.getMonth() + 1);
+        next.year = String(now.getFullYear());
+      }
+      return next;
+    });
+    setErrors({});
+  };
+
+  const queryParams = (filters, extra = {}) => ({ ...filtersToParams(filters), limit: PAGE_SIZE, ...extra });
+
   const loadTransactions = async (silent = false) => {
     const requestId = requestGate.current.begin();
     try {
       if (!silent) setLoading(true);
-      const data = await api.getTransactions({
-        q: searchQuery,
-        type: typeFilter,
-        category: categoryFilter,
-        source: sourceFilter,
-        month: monthFilter,
-        limit: PAGE_SIZE,
-      });
-      if (!requestGate.current.isLatest(requestId)) return; // a newer filter/refresh superseded this response
+      setLoadError('');
+      const data = await api.getTransactions(queryParams(applied));
+      if (!requestGate.current.isLatest(requestId)) return; // a newer search/refresh superseded this response
       setTransactions(data.items || []);
       setPeriodSummary(data.period_summary || null);
       setTotalCount(data.total ?? (data.items || []).length);
+      setAppliedLabel(describeDate(applied));
       if (data.categories?.length) setCategories(data.categories);
     } catch (err) {
-      if (!silent && requestGate.current.isLatest(requestId)) {
+      if (requestGate.current.isLatest(requestId)) {
         const msg = String(err?.message || '');
         if (!msg.includes('expired') && !msg.includes('401') && !msg.includes('Invalid authentication token')) {
-          onShowToast?.(`Error loading transactions: ${msg}`, 'error');
+          setLoadError(msg || 'The server could not be reached.');
         }
       }
     } finally {
@@ -81,15 +119,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
     const requestId = requestGate.current.begin();
     setLoadingMore(true);
     try {
-      const data = await api.getTransactions({
-        q: searchQuery,
-        type: typeFilter,
-        category: categoryFilter,
-        source: sourceFilter,
-        month: monthFilter,
-        limit: PAGE_SIZE,
-        offset: transactions.length,
-      });
+      const data = await api.getTransactions(queryParams(applied, { offset: transactions.length }));
       if (!requestGate.current.isLatest(requestId)) return;
       setTransactions((prev) => [...prev, ...(data.items || [])]);
       setPeriodSummary(data.period_summary || null);
@@ -101,18 +131,28 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
     }
   };
 
+  // Live updates arrive through refreshKey, which App bumps when the transaction count changes
   useEffect(() => {
-    // Live updates arrive through refreshKey, which App bumps when the transaction count changes
     loadTransactions();
-  }, [typeFilter, categoryFilter, sourceFilter, monthFilter, refreshKey]);
+  }, [searchNonce, refreshKey]);
 
-  // Debounced search
-  useEffect(() => {
-    const handler = setTimeout(() => {
-      loadTransactions();
-    }, 300);
-    return () => clearTimeout(handler);
-  }, [searchQuery]);
+  const runSearch = (event) => {
+    event?.preventDefault();
+    const found = validateFilters(draft);
+    setErrors(found);
+    if (Object.keys(found).length > 0) return;
+    setApplied(draft);
+    setSearchNonce((n) => n + 1);
+  };
+
+  const clearFilters = () => {
+    setDraft(DEFAULT_FILTERS);
+    setApplied(DEFAULT_FILTERS);
+    setErrors({});
+    setSearchNonce((n) => n + 1);
+  };
+
+  const draftChanged = JSON.stringify(draft) !== JSON.stringify(applied);
 
   // Inline Category Update
   const handleCategoryChange = async (txnId, newCategory) => {
@@ -132,7 +172,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
 
   // Wrongly imported (ad, offer, notice): delete it and block that message shape for future imports
   const handleNotATransaction = async (t) => {
-    if (!window.confirm(`Remove "${t.merchant}" (₹${Number(t.amount).toFixed(2)}) as not a transaction?\nSimilar messages will be skipped in future imports.`)) return;
+    if (!window.confirm(`Remove "${t.merchant}" (${inr(t.amount)}) as not a transaction?\nSimilar messages will be skipped in future imports.`)) return;
     try {
       setRemovingId(t.id);
       const res = await api.markNotTransaction(t.id);
@@ -200,117 +240,163 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
   }, {});
 
   const groupKeys = Object.keys(groupedTransactions);
-  const hasActiveFilters = Boolean(searchQuery) || typeFilter !== 'All' || categoryFilter !== 'All' || sourceFilter !== 'All' || monthFilter !== 'All';
+  const filtersActive = hasActiveFilters(applied);
+  const chips = describeFilters(applied);
 
   return (
     <div className="page-container page-transition-wrapper">
-      {/* Filters Bar */}
-      <div className="panel" style={{ padding: '18px 22px', marginBottom: '20px' }}>
-        <div className="filter-bar">
-          {/* Search Input */}
-          <div className="search-input-box">
-            <Search size={16} className="search-icon-inside" />
-            <input
-              type="text"
-              className="form-input"
-              placeholder="Search merchant, category, UPI ref..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-            />
+      {/* Search panel: nothing is applied until "Search Transactions" is pressed */}
+      <form className="panel sx-panel" onSubmit={runSearch} aria-label="Search transactions" noValidate>
+        <div className="sx-head">
+          <span className="sx-title">Search transactions</span>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-primary" onClick={() => setShowImportModal(true)}>
+              <UploadCloud size={15} />
+              Import Transactions
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={handleExportCSV}>
+              <Download size={15} />
+              Export CSV
+            </button>
+            <button type="button" className="btn btn-secondary btn-icon" onClick={() => loadTransactions()} title="Reload" aria-label="Reload">
+              <RefreshCw size={15} className={loading ? 'spin-anim' : ''} />
+            </button>
           </div>
+        </div>
 
-          {/* Filter: Month (drives the credit / debit / net summary) */}
-          <select
-            className="form-select"
-            value={monthFilter}
-            onChange={e => setMonthFilter(e.target.value)}
-            title="Show one month, with its total credit, debit and net"
-          >
-            <option value="All">All Time</option>
-            {monthOptions.map(m => (
-              <option key={m.value} value={m.value}>{m.label}</option>
-            ))}
-          </select>
+        <div className="sx-grid">
+          <Field id="sx-date" label="Date">
+            <select id="sx-date" className="form-select" value={draft.dateMode} onChange={(e) => chooseDateMode(e.target.value)}>
+              {DATE_MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
+            </select>
+          </Field>
 
-          {/* Filter: Type */}
-          <select
-            className="form-select"
-            value={typeFilter}
-            onChange={e => setTypeFilter(e.target.value)}
-          >
-            <option value="All">All Types</option>
-            <option value="debit">Debit</option>
-            <option value="credit">Credit</option>
-            <option value="bill">Bill</option>
-            <option value="investment">Investment</option>
-          </select>
+          {draft.dateMode === 'month' && (
+            <>
+              <Field id="sx-month" label="Month" error={errors.month}>
+                <select id="sx-month" className="form-select" value={draft.month} onChange={(e) => setField('month', e.target.value)} aria-invalid={Boolean(errors.month)}>
+                  <option value="">Choose…</option>
+                  {MONTH_NAMES.map((name, i) => <option key={name} value={String(i + 1)}>{name}</option>)}
+                </select>
+              </Field>
+              <Field id="sx-year" label="Year" error={errors.year}>
+                <select id="sx-year" className="form-select" value={draft.year} onChange={(e) => setField('year', e.target.value)} aria-invalid={Boolean(errors.year)}>
+                  <option value="">Choose…</option>
+                  {years.map((y) => <option key={y} value={String(y)}>{y}</option>)}
+                </select>
+              </Field>
+            </>
+          )}
 
-          {/* Filter: Category */}
-          <select
-            className="form-select"
-            value={categoryFilter}
-            onChange={e => setCategoryFilter(e.target.value)}
-          >
-            <option value="All">All Categories</option>
-            {categories.map(cat => (
-              <option key={cat} value={cat}>{cat}</option>
-            ))}
-          </select>
+          {draft.dateMode === 'range' && (
+            <>
+              <Field id="sx-from" label="From" error={errors.from}>
+                <input id="sx-from" type="date" className="form-input" value={draft.from} max={draft.to || undefined} onChange={(e) => setField('from', e.target.value)} aria-invalid={Boolean(errors.from)} />
+              </Field>
+              <Field id="sx-to" label="To" error={errors.to}>
+                <input id="sx-to" type="date" className="form-input" value={draft.to} min={draft.from || undefined} onChange={(e) => setField('to', e.target.value)} aria-invalid={Boolean(errors.to)} />
+              </Field>
+            </>
+          )}
 
-          {/* Filter: Source Channel */}
-          <select
-            className="form-select"
-            value={sourceFilter}
-            onChange={e => setSourceFilter(e.target.value)}
-          >
-            <option value="All">All Ingestion Channels</option>
-            <option value="statement">📄 Bank Statement</option>
-            <option value="sms">💬 SMS Import</option>
-            <option value="notification">📱 Mobile Push</option>
-            <option value="email">✉️ Gmail Sync</option>
-            <option value="both">⚡ Cross-Source Unified</option>
-          </select>
+          <Field id="sx-merchant" label="Merchant / payee" wide>
+            <div className="search-input-box">
+              <Search size={16} className="search-icon-inside" />
+              <input
+                id="sx-merchant"
+                type="text"
+                className="form-input"
+                placeholder="Part of a name, e.g. swig"
+                value={draft.merchant}
+                onChange={(e) => setField('merchant', e.target.value)}
+                autoComplete="off"
+              />
+            </div>
+          </Field>
 
-          {/* Action: Import Statement */}
-          <button className="btn btn-primary" onClick={() => setShowImportModal(true)}>
-            <UploadCloud size={15} />
-            Import Statement
+          <Field id="sx-type" label="Type">
+            <select id="sx-type" className="form-select" value={draft.type} onChange={(e) => setField('type', e.target.value)}>
+              <option value="All">All types</option>
+              <option value="debit">Debit</option>
+              <option value="credit">Credit</option>
+              <option value="bill">Bill</option>
+              <option value="investment">Investment</option>
+            </select>
+          </Field>
+
+          <Field id="sx-category" label="Category">
+            <select id="sx-category" className="form-select" value={draft.category} onChange={(e) => setField('category', e.target.value)}>
+              <option value="All">All categories</option>
+              {categories.map((cat) => <option key={cat} value={cat}>{cat}</option>)}
+            </select>
+          </Field>
+
+          <Field id="sx-min" label="Min amount (₹)" error={errors.minAmount}>
+            <input id="sx-min" type="number" inputMode="decimal" min="0" step="any" className="form-input" placeholder="0" value={draft.minAmount} onChange={(e) => setField('minAmount', e.target.value)} aria-invalid={Boolean(errors.minAmount)} />
+          </Field>
+
+          <Field id="sx-max" label="Max amount (₹)" error={errors.maxAmount}>
+            <input id="sx-max" type="number" inputMode="decimal" min="0" step="any" className="form-input" placeholder="No limit" value={draft.maxAmount} onChange={(e) => setField('maxAmount', e.target.value)} aria-invalid={Boolean(errors.maxAmount)} />
+          </Field>
+
+          <Field id="sx-account" label="Account (last 4 digits)" error={errors.account}>
+            <input id="sx-account" type="text" inputMode="numeric" maxLength={8} className="form-input" placeholder="e.g. 1234" value={draft.account} onChange={(e) => setField('account', e.target.value)} aria-invalid={Boolean(errors.account)} />
+          </Field>
+
+          <Field id="sx-source" label="Source">
+            <select id="sx-source" className="form-select" value={draft.source} onChange={(e) => setField('source', e.target.value)}>
+              <option value="All">All sources</option>
+              <option value="statement">📄 Bank statement</option>
+              <option value="sms">💬 SMS import</option>
+              <option value="notification">📱 Mobile push</option>
+              <option value="email">✉️ Gmail sync</option>
+              <option value="both">⚡ Cross-source unified</option>
+            </select>
+          </Field>
+        </div>
+
+        <div className="sx-actions">
+          <button type="submit" className="btn btn-primary">
+            <Search size={15} />
+            Search Transactions
           </button>
-
-          {/* Action: Clear SMS imports (only when viewing the SMS channel) */}
-          {sourceFilter === 'sms' && (
-            <button className="btn btn-secondary" onClick={handleClearSmsImports} title="Remove all SMS-imported rows">
+          <button type="button" className="btn btn-secondary" onClick={clearFilters} disabled={!hasActiveFilters(draft) && !filtersActive}>
+            <X size={15} />
+            Clear filters
+          </button>
+          {draft.source === 'sms' && applied.source === 'sms' && (
+            <button type="button" className="btn btn-secondary" onClick={handleClearSmsImports} title="Remove all SMS-imported rows">
               <Trash2 size={15} />
               Clear SMS imports
             </button>
           )}
-
-          {/* Action: Export CSV */}
-          <button className="btn btn-secondary" onClick={handleExportCSV}>
-            <Download size={15} />
-            Export CSV
-          </button>
-
-          {/* Refresh */}
-          <button className="btn btn-secondary btn-icon" onClick={() => loadTransactions()} title="Reload">
-            <RefreshCw size={15} className={loading ? 'spin-anim' : ''} />
-          </button>
+          {draftChanged && <span className="sx-stale">Filters changed. Press Search Transactions to apply them.</span>}
         </div>
 
-        {/* Results summary bar */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', color: '#94a3b8', marginTop: '6px' }}>
-          <span>
-            Showing <b>{transactions.length}</b>{totalCount > transactions.length ? <> of <b>{totalCount}</b></> : null} transactions across <b>{groupKeys.length}</b> date groups
-          </span>
-          <span>Click any category dropdown to re-categorize instantly</span>
+        <div className="dx-muted" style={{ fontSize: '0.72rem', marginTop: 12 }}>
+          Last 1 / 2 Months run from the same day of the month back, through today (a rolling window). Specific Month is the whole calendar month.
+          All filters apply together.
         </div>
+      </form>
+
+      {/* What was searched, how many matched, and the totals for exactly those rows */}
+      <div className="sx-results" aria-live="polite">
+        <b style={{ color: '#fff' }}>
+          {loading ? 'Searching…' : `${totalCount.toLocaleString('en-IN')} matching transaction${totalCount === 1 ? '' : 's'}`}
+        </b>
+        {chips.map((c) => <span key={c.key} className="sx-chip">{c.label}</span>)}
       </div>
 
-      {/* Total credit / debit / net for the selected period and filters */}
-      <PeriodSummary
-        summary={periodSummary}
-        label={monthFilter === 'All' ? 'All time' : (monthOptions.find(m => m.value === monthFilter)?.label || monthFilter)}
-      />
+      {!loadError && (
+        <div style={{ opacity: loading ? 0.55 : 1, transition: 'opacity 0.15s' }}>
+          <PeriodSummary summary={periodSummary} label={appliedLabel} />
+          {periodSummary && (
+            <div className="dx-muted" style={{ fontSize: '0.72rem', margin: '-8px 0 16px 4px' }}>
+              Totals cover every matching transaction, including transfers and card payments. The Home dashboard leaves those out.
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Transactions Table */}
       <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
@@ -318,30 +404,29 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
           <div style={{ padding: '16px 20px' }}>
             <SkeletonTable rows={8} columns={8} />
           </div>
+        ) : loadError ? (
+          <EmptyState
+            icon={WifiOff}
+            iconColor="var(--rose-light)"
+            iconBg="var(--rose-bg)"
+            title="Couldn't load transactions"
+            description={`${loadError} If the server was asleep it can take up to a minute to wake up.`}
+            actionText="Try again"
+            onAction={() => loadTransactions()}
+          />
         ) : transactions.length === 0 ? (
           <EmptyState
             icon={Receipt}
             title="No matching transactions"
             description={
-              hasActiveFilters
-                ? 'Try clearing the search query or adjusting your filters.'
-                : 'No transactions found. Sync Gmail or perform a UPI transaction on your phone.'
+              filtersActive
+                ? 'Nothing matches all of these filters together. Try widening the dates, shortening the merchant text, or clearing filters.'
+                : 'No transactions yet. Import a statement, sync Gmail, or make a UPI payment with the phone app installed.'
             }
-            actionText={
-              hasActiveFilters
-                ? 'Clear Filters'
-                : 'Sync Gmail Statements'
-            }
+            actionText={filtersActive ? 'Clear filters' : 'Import Transactions'}
             onAction={() => {
-              if (hasActiveFilters) {
-                setMonthFilter('All');
-                setSearchQuery('');
-                setTypeFilter('All');
-                setCategoryFilter('All');
-                setSourceFilter('All');
-              } else if (onSyncGmail) {
-                onSyncGmail();
-              }
+              if (filtersActive) clearFilters();
+              else setShowImportModal(true);
             }}
           />
         ) : (
@@ -427,7 +512,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onO
                             •••• {t.account_last4}
                           </td>
                           <td style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.92rem', color: t.type === 'credit' ? '#34d399' : '#fff' }}>
-                            {t.type === 'credit' ? '+' : '-'}₹{Number(t.amount).toFixed(2)}
+                            {t.type === 'credit' ? '+' : '-'}{inr(t.amount)}
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             <button

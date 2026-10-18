@@ -1,338 +1,422 @@
 import React from 'react';
 import {
-  TrendingDown,
-  TrendingUp,
-  Wallet,
-  Clock,
+  ArrowDownLeft,
   ArrowUpRight,
-  ArrowDownRight,
-  Smartphone,
-  Mail,
-  Zap,
+  Scale,
+  PiggyBank,
+  Landmark,
+  Rocket,
+  Repeat,
+  AlertTriangle,
+  CalendarClock,
   Receipt,
-  CalendarDays,
-  CalendarRange,
+  RefreshCw,
+  WifiOff,
+  UploadCloud,
+  TrendingUp,
+  TrendingDown,
+  Minus,
 } from 'lucide-react';
-import CategoryDonut from '../components/CategoryDonut';
-import TrendChart from '../components/TrendChart';
-import SourceBadge from '../components/SourceBadge';
-import Sparkline from '../components/Sparkline';
+import CashFlowChart from '../components/CashFlowChart';
 import EmptyState from '../components/EmptyState';
-import { SkeletonCard, SkeletonTable } from '../components/Skeleton';
-import { useCountUp } from '../hooks/useCountUp';
+import { Skeleton, SkeletonCard } from '../components/Skeleton';
+import { inr, inrSigned, percentChange } from '../utils/money';
+import '../dashboard.css';
 
-export default function Overview({ overviewData, onNavigate, onSyncGmail, isSyncing }) {
-  if (!overviewData) {
+const CATEGORY_COLORS = ['#6366f1', '#38bdf8', '#10b981', '#f59e0b', '#f43f5e', '#8b5cf6', '#64748b'];
+const INVEST_COLORS = { sip: '#6366f1', ipo: '#38bdf8', other: '#64748b' };
+
+const dayLabel = (iso) =>
+  new Date(`${iso}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+
+/** One credit / debit / net figure. */
+function Kpi({ icon: Icon, label, value, sub, color, children }) {
+  return (
+    <div className="dx-kpi">
+      <div className="dx-kpi-label"><Icon size={13} style={{ color }} />{label}</div>
+      <div className="dx-kpi-value" style={{ color }}>{value}</div>
+      {sub && <div className="dx-kpi-sub">{sub}</div>}
+      {children}
+    </div>
+  );
+}
+
+/** "+11.1% vs the same days last month". Rising spending is bad news, rising income is good. */
+function Delta({ pct, higherIsBetter, basis }) {
+  if (pct === null || pct === undefined) {
+    return <div className="dx-kpi-sub">No comparison yet</div>;
+  }
+  const flat = Math.abs(pct) < 0.05;
+  const good = higherIsBetter ? pct > 0 : pct < 0;
+  const Icon = flat ? Minus : pct > 0 ? TrendingUp : TrendingDown;
+  return (
+    <div className={`dx-delta ${flat ? 'flat' : good ? 'good' : 'bad'}`} title={`Compared with the ${basis}`}>
+      <Icon size={12} />
+      {percentChange(pct)} <span style={{ fontWeight: 500 }}>vs last month</span>
+    </div>
+  );
+}
+
+function PeriodCard({ title, note, period, deltas }) {
+  const net = period.net;
+  return (
+    <section className="panel" aria-label={title}>
+      <div className="dx-card-head">
+        <span className="dx-card-title">{title}</span>
+        <span className="dx-card-note">{note}</span>
+      </div>
+      <div className="dx-kpis">
+        <Kpi icon={ArrowDownLeft} label="Total credit" value={inr(period.credit)} color="var(--emerald-light)"
+          sub={`${period.credit_count} transaction${period.credit_count === 1 ? '' : 's'}`}>
+          {deltas && <Delta pct={deltas.credit_pct} higherIsBetter basis={deltas.basis} />}
+        </Kpi>
+        <Kpi icon={ArrowUpRight} label="Total debit" value={inr(period.debit)} color="var(--rose-light)"
+          sub={`${period.debit_count} transaction${period.debit_count === 1 ? '' : 's'}`}>
+          {deltas && <Delta pct={deltas.debit_pct} higherIsBetter={false} basis={deltas.basis} />}
+        </Kpi>
+        <Kpi icon={Scale} label="Net" value={inrSigned(net)} color={net >= 0 ? 'var(--emerald-light)' : 'var(--rose-light)'}
+          sub={net >= 0 ? 'credit − debit (saved)' : 'credit − debit (overspent)'} />
+      </div>
+    </section>
+  );
+}
+
+function Notice({ tone = '', icon: Icon, children, action }) {
+  return (
+    <div className={`dx-notice ${tone}`} role={tone === 'error' ? 'alert' : 'status'}>
+      {Icon && <Icon size={16} style={{ flexShrink: 0, marginTop: 1 }} />}
+      <div>{children}</div>
+      {action}
+    </div>
+  );
+}
+
+function DashboardSkeleton() {
+  return (
+    <div className="dx-page" aria-busy="true" aria-label="Loading your dashboard">
+      <div className="panel dx-hero">
+        <div><Skeleton width="140px" height="14px" /><div style={{ margin: '14px 0' }}><Skeleton width="260px" height="40px" /></div><Skeleton width="200px" height="12px" /></div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, justifyContent: 'center' }}><Skeleton height="10px" /><Skeleton width="70%" height="12px" /></div>
+      </div>
+      <div className="dx-grid-2"><div className="kpi-grid" style={{ margin: 0 }}><SkeletonCard /></div><div className="kpi-grid" style={{ margin: 0 }}><SkeletonCard /></div></div>
+      <div className="panel"><Skeleton height="220px" /></div>
+    </div>
+  );
+}
+
+export default function Overview({ dashboard, loading, error, onRetry, onNavigate, onImport }) {
+  if (!dashboard && loading) return <div className="page-container page-transition-wrapper"><DashboardSkeleton /></div>;
+
+  if (!dashboard) {
     return (
       <div className="page-container page-transition-wrapper">
-        <div className="kpi-grid">
-          <SkeletonCard />
-          <SkeletonCard />
-          <SkeletonCard />
-          <SkeletonCard />
-        </div>
-        <div className="panel" style={{ padding: 0, overflow: 'hidden' }}>
-          <SkeletonTable rows={5} columns={6} />
+        <div className="panel">
+          <EmptyState
+            icon={WifiOff}
+            iconColor="var(--rose-light)"
+            iconBg="var(--rose-bg)"
+            title="We couldn't load your dashboard"
+            description={error || 'The server did not respond. If it was asleep, it can take up to a minute to wake up.'}
+            actionText="Try again"
+            onAction={onRetry}
+          />
         </div>
       </div>
     );
   }
 
-  const {
-    kpis = {},
-    channels = {},
-    category_breakdown = [],
-    monthly_trend = [],
-    recent_transactions = []
-  } = overviewData;
+  const { month, ytd, investments, trend, categories, largest, recurring, commitments, alerts, recent, excluded, data, unavailable } = dashboard;
+  const vs = month.vs_last_month;
 
-  const netBalance = kpis.net_balance || 0;
-  const isNetPositive = netBalance >= 0;
+  if (!data.has_transactions) {
+    return (
+      <div className="page-container page-transition-wrapper">
+        <div className="panel">
+          <EmptyState
+            icon={Receipt}
+            title="Your dashboard is waiting for data"
+            description="Import your bank statement or SMS history, or let the phone app capture payments as they happen. Your income, spending and investments will show up here automatically."
+            actionText="Import Transactions"
+            onAction={onImport}
+          />
+        </div>
+      </div>
+    );
+  }
 
-  // Animated Count-Up Numbers
-  const animatedSpend = useCountUp(kpis.month_spend || 0, 800, 2);
-  const animatedInflow = useCountUp(kpis.month_inflow || 0, 800, 2);
-  const animatedNet = useCountUp(Math.abs(netBalance), 800, 2);
-  const animatedBills = useCountUp(kpis.pending_bills || 0, 600, 0);
-  const animatedWeekSpend = useCountUp(kpis.week_spend || 0, 700, 0);
-  const animatedYearSpend = useCountUp(kpis.year_spend || 0, 1000, 0);
-
-  // Derive sparkline points from monthly_trend or recent_transactions
-  const spendSparkline = monthly_trend.length >= 2
-    ? monthly_trend.map(t => Number(t.spend || 0))
-    : [2000, 3500, 2800, 4200, 5100, 3900, kpis.month_spend || 4500];
-
-  const inflowSparkline = monthly_trend.length >= 2
-    ? monthly_trend.map(t => Number(t.inflow || t.spend * 1.2 || 0))
-    : [4000, 4000, 4500, 5000, 5500, 5200, kpis.month_inflow || 6000];
+  const savings = month.savings_rate;
+  const savingsColor = savings === null ? 'var(--text-muted)' : savings >= 20 ? 'var(--emerald)' : savings >= 0 ? 'var(--amber)' : 'var(--rose)';
+  const invYtd = investments.ytd;
+  const invMonth = investments.month;
 
   return (
     <div className="page-container page-transition-wrapper">
-      {/* KPI Cards Row */}
-      <div className="kpi-grid">
-        {/* Metric 1: Monthly Spend */}
-        <div className="metric-card">
-          <div className="metric-top">
-            <span className="metric-label">This Month's Spend</span>
-            <div className="metric-icon-box" style={{ background: 'var(--rose-bg)', color: 'var(--rose-light)' }}>
-              <TrendingDown size={18} />
+      <div className="dx-page">
+        {error && (
+          <Notice tone="warn" icon={AlertTriangle} action={<button className="btn btn-secondary" onClick={onRetry}><RefreshCw size={13} />Retry</button>}>
+            Couldn't refresh just now, so these figures may be slightly out of date. {error}
+          </Notice>
+        )}
+
+        {/* 1 · Financial health */}
+        <section className="panel dx-hero" aria-label="Financial health this month">
+          <div>
+            <div className="dx-hero-label">{month.label} · net cash flow so far</div>
+            <div className="dx-hero-value dx-mono" style={{ color: month.net >= 0 ? 'var(--emerald-light)' : 'var(--rose-light)' }}>
+              {inrSigned(month.net)}
+            </div>
+            <div className="dx-hero-sub">
+              {data.has_month_data
+                ? `${inr(month.credit)} in · ${inr(month.debit)} out`
+                : `No transactions recorded in ${month.label} yet.`}
+            </div>
+            {data.has_month_data && vs.previous_has_data && vs.net_change !== 0 && (
+              <div className="dx-hero-sub" style={{ marginTop: 6 }}>
+                <b style={{ color: vs.net_change > 0 ? 'var(--emerald-light)' : 'var(--rose-light)' }}>{inrSigned(vs.net_change)}</b>{' '}
+                versus the {vs.basis}
+              </div>
+            )}
+          </div>
+          <div className="dx-hero-side">
+            <div>
+              <div className="dx-kpi-label"><PiggyBank size={13} />Savings rate · {month.label.split(' ')[0]}</div>
+              <div className="dx-kpi-value" style={{ color: savingsColor, fontSize: '1.5rem' }}>
+                {savings === null ? '—' : `${savings.toFixed(1)}%`}
+              </div>
+              <div className="dx-meter" style={{ marginTop: 8 }} aria-hidden="true">
+                <span style={{ width: `${Math.max(0, Math.min(100, savings ?? 0))}%`, background: savingsColor }} />
+              </div>
+              <div className="dx-kpi-sub" style={{ marginTop: 6 }}>
+                {savings === null
+                  ? data.has_month_data ? 'No income recorded this month, so a rate would be meaningless.' : 'Appears once this month has income.'
+                  : savings < 0 ? 'Spending is above income this month.' : 'Share of this month\'s income you have kept.'}
+              </div>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px' }}>
-            <div className="metric-val">
-              ₹{animatedSpend.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <Sparkline data={spendSparkline} color="var(--rose)" id="spend" />
-          </div>
-          <div className="metric-subtitle">
-            <span>{kpis.expense_count || 0} expense transactions</span>
-          </div>
+        </section>
+
+        {!data.has_month_data && (
+          <Notice icon={CalendarClock}>
+            Nothing has been recorded for {month.label} yet, so the monthly figures are zero. Year-to-date and history below are unaffected.
+          </Notice>
+        )}
+
+        {/* 2 · Cash flow: month and year */}
+        <div className="dx-section-title">Cash flow</div>
+        <div className="dx-grid-2">
+          <PeriodCard title={`This month · ${month.label}`} note="Actual, up to today" period={month}
+            deltas={data.has_month_data || vs.previous_has_data ? { ...vs } : null} />
+          <PeriodCard title={`Year to date · ${ytd.label}`} note="Actual, 1 Jan up to today" period={ytd} />
         </div>
 
-        {/* Metric 2: Monthly Inflow */}
-        <div className="metric-card">
-          <div className="metric-top">
-            <span className="metric-label">This Month's Inflow</span>
-            <div className="metric-icon-box" style={{ background: 'var(--emerald-bg)', color: 'var(--emerald-light)' }}>
-              <TrendingUp size={18} />
+        {/* 3 · Investments */}
+        <div className="dx-section-title">Investments</div>
+        <section className="panel" aria-label="Investments">
+          <div className="dx-card-head">
+            <span className="dx-card-title">Invested this year</span>
+            <span className="dx-card-note">Money moved into investments. Not part of credit, debit or net.</span>
+          </div>
+          <div className="dx-grid-3">
+            <Kpi icon={Landmark} label="Total SIP" value={inr(invYtd.sip)} color="var(--primary-light)"
+              sub={`${inr(invMonth.sip)} this month · ${invYtd.sip_count} payment${invYtd.sip_count === 1 ? '' : 's'}`} />
+            <Kpi icon={Rocket} label="Total IPO" value={inr(invYtd.ipo)} color="var(--cyan)"
+              sub={`${inr(invMonth.ipo)} this month · ${invYtd.ipo_count} application${invYtd.ipo_count === 1 ? '' : 's'}`} />
+            <Kpi icon={PiggyBank} label="All investments" value={inr(invYtd.total)} color="var(--text-primary)"
+              sub={invYtd.other > 0 ? `includes ${inr(invYtd.other)} in other investments` : `${inr(invMonth.total)} this month`} />
+          </div>
+          {investments.allocation.length > 0 ? (
+            <>
+              <div className="dx-alloc" role="img" aria-label={`Allocation: ${investments.allocation.map((a) => `${a.label} ${a.percentage}%`).join(', ')}`}>
+                {investments.allocation.map((a) => (
+                  <span key={a.kind} style={{ width: `${a.percentage}%`, background: INVEST_COLORS[a.kind] }} title={`${a.label}: ${a.percentage}%`} />
+                ))}
+              </div>
+              <div className="dx-legend">
+                {investments.allocation.map((a) => (
+                  <span key={a.kind}><i style={{ background: INVEST_COLORS[a.kind] }} />{a.label} {a.percentage}%</span>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="dx-kpi-sub" style={{ marginTop: 14 }}>No investments recorded this year.</div>
+          )}
+        </section>
+
+        {/* 4 · Trend */}
+        <div className="dx-section-title">Trends</div>
+        <section className="panel" aria-label="Monthly cash flow trend">
+          <div className="dx-card-head">
+            <span className="dx-card-title">Monthly cash flow</span>
+            <span className="dx-card-note">Last 12 months · actual · tap a month for the figures</span>
+          </div>
+          <CashFlowChart data={trend} currentKey={month.key} />
+        </section>
+
+        {/* 5 · Spending insights */}
+        <div className="dx-split">
+          <section className="panel" aria-label="Where the money went">
+            <div className="dx-card-head">
+              <span className="dx-card-title">Where {month.label.split(' ')[0]}'s money went</span>
+              <span className="dx-card-note">{inr(month.debit)} spent</span>
             </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px' }}>
-            <div className="metric-val" style={{ color: 'var(--emerald-light)' }}>
-              ₹{animatedInflow.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {categories.length === 0 ? (
+              <div className="dx-kpi-sub">No spending recorded this month yet.</div>
+            ) : (
+              <div className="dx-rows">
+                {categories.map((c, i) => (
+                  <div key={c.category}>
+                    <div className="dx-row-top">
+                      <span className="dx-row-name">{c.category} <span className="dx-muted" style={{ fontWeight: 400 }}>· {c.count}</span></span>
+                      <span className="dx-row-amt">{inr(c.amount)} <span className="dx-muted" style={{ fontWeight: 400 }}>{c.percentage}%</span></span>
+                    </div>
+                    <div className="dx-row-bar"><span style={{ width: `${c.percentage}%`, background: CATEGORY_COLORS[i % CATEGORY_COLORS.length] }} /></div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="panel" aria-label="Largest transactions">
+            <div className="dx-card-head">
+              <span className="dx-card-title">Largest this month</span>
+              <span className="dx-card-note">Excludes transfers and card payments</span>
             </div>
-            <Sparkline data={inflowSparkline} color="var(--emerald)" id="inflow" />
-          </div>
-          <div className="metric-subtitle">
-            <span>Salary & credits received</span>
-          </div>
+            {largest.debits.length === 0 && largest.credits.length === 0 ? (
+              <div className="dx-kpi-sub">Nothing yet this month.</div>
+            ) : (
+              <div className="dx-list">
+                {largest.debits.slice(0, 3).map((t) => (
+                  <div className="dx-item" key={`d${t.id}`}>
+                    <div className="dx-item-main"><div className="dx-item-title">{t.merchant}</div><div className="dx-item-sub">{dayLabel(t.date)} · {t.category}</div></div>
+                    <b className="dx-mono dx-neg">-{inr(t.amount)}</b>
+                  </div>
+                ))}
+                {largest.credits.slice(0, 2).map((t) => (
+                  <div className="dx-item" key={`c${t.id}`}>
+                    <div className="dx-item-main"><div className="dx-item-title">{t.merchant}</div><div className="dx-item-sub">{dayLabel(t.date)} · income</div></div>
+                    <b className="dx-mono dx-pos">+{inr(t.amount)}</b>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
         </div>
 
-        {/* Metric 3: Net Balance */}
-        <div className="metric-card">
-          <div className="metric-top">
-            <span className="metric-label">Net Balance</span>
-            <div
-              className="metric-icon-box"
-              style={{
-                background: isNetPositive ? 'var(--cyan-bg)' : 'var(--rose-bg)',
-                color: isNetPositive ? 'var(--cyan)' : 'var(--rose-light)',
-              }}
-            >
-              <Wallet size={18} />
+        {/* 6 · Commitments and alerts */}
+        {(alerts.length > 0 || commitments.bills.length > 0 || commitments.subscriptions.length > 0 || recurring.count > 0) && (
+          <>
+            <div className="dx-section-title">Coming up &amp; alerts</div>
+            <div className="dx-split">
+              <section className="panel" aria-label="Upcoming commitments">
+                <div className="dx-card-head">
+                  <span className="dx-card-title">Upcoming commitments</span>
+                  <button className="btn btn-secondary" style={{ padding: '4px 10px', fontSize: '0.72rem' }} onClick={() => onNavigate('bills')}>Bills →</button>
+                </div>
+                {commitments.bills.length === 0 && commitments.subscriptions.length === 0 ? (
+                  <div className="dx-kpi-sub">No bills due in the next 30 days.</div>
+                ) : (
+                  <div className="dx-list">
+                    {commitments.bills.map((b) => (
+                      <div className="dx-item" key={`b${b.id}`}>
+                        <div className="dx-item-main">
+                          <div className="dx-item-title">{b.name}</div>
+                          <div className="dx-item-sub">
+                            Bill · {b.state === 'overdue' ? `${-b.days_left} day${b.days_left === -1 ? '' : 's'} overdue` : b.days_left === 0 ? 'due today' : `due ${dayLabel(b.due_date)} (${b.days_left}d)`}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <b className="dx-mono">{inr(b.amount)}</b>
+                          {b.state !== 'later' && <div><span className={`dx-pill ${b.state === 'overdue' ? 'high' : 'medium'}`}>{b.state === 'overdue' ? 'Overdue' : 'Due soon'}</span></div>}
+                        </div>
+                      </div>
+                    ))}
+                    {commitments.subscriptions.map((s) => (
+                      <div className="dx-item" key={`s${s.name}`}>
+                        <div className="dx-item-main"><div className="dx-item-title">{s.name}</div><div className="dx-item-sub">Subscription · renews in {s.days_left} day{s.days_left === 1 ? '' : 's'}</div></div>
+                        <b className="dx-mono">{inr(s.amount)}</b>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {recurring.count > 0 && (
+                  <div className="dx-kpi-sub" style={{ marginTop: 12 }}>
+                    <Repeat size={11} style={{ verticalAlign: '-1px' }} /> {recurring.count} active subscription{recurring.count === 1 ? '' : 's'} ≈ <b>{inr(recurring.monthly_total)}</b> a month
+                  </div>
+                )}
+              </section>
+
+              <section className="panel" aria-label="Alerts">
+                <div className="dx-card-head"><span className="dx-card-title">Needs attention</span></div>
+                {alerts.length === 0 ? (
+                  <div className="dx-kpi-sub">All clear. Nothing unusual right now.</div>
+                ) : (
+                  <div className="dx-rows">
+                    {alerts.map((a, i) => (
+                      <div className={`dx-alert ${a.severity}`} key={`${a.kind}${i}`}>
+                        <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                        <div><b>{a.title}</b><span>{a.detail}</span></div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </>
+        )}
+
+        {/* 7 · Recent transactions */}
+        <div className="dx-section-title">Recent activity</div>
+        <section className="panel" aria-label="Recent transactions">
+          <div className="dx-card-head">
+            <span className="dx-card-title">Recent transactions</span>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.76rem' }} onClick={onImport}><UploadCloud size={13} />Import Transactions</button>
+              <button className="btn btn-secondary" style={{ padding: '6px 12px', fontSize: '0.76rem' }} onClick={() => onNavigate('transactions')}>View all →</button>
             </div>
           </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px' }}>
-            <div className="metric-val" style={{ color: isNetPositive ? 'var(--cyan)' : 'var(--rose-light)' }}>
-              {isNetPositive ? '' : '-'}₹{animatedNet.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </div>
-            <Sparkline
-              data={isNetPositive ? [100, 150, 140, 200, 260, 310] : [300, 250, 210, 180, 140, 90]}
-              color={isNetPositive ? 'var(--cyan)' : 'var(--rose)'}
-              id="net"
-            />
-          </div>
-          <div className="metric-subtitle">
-            <span>Inflow minus Outflow</span>
-          </div>
-        </div>
-
-        {/* Metric 4: Pending Bills */}
-        <div className="metric-card">
-          <div className="metric-top">
-            <span className="metric-label">Pending Bills</span>
-            <div className="metric-icon-box" style={{ background: 'var(--amber-bg)', color: 'var(--amber-light)' }}>
-              <Clock size={18} />
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px' }}>
-            <div className="metric-val" style={{ color: 'var(--amber-light)' }}>
-              {animatedBills}
-            </div>
-            <button
-              className="btn btn-secondary"
-              style={{ fontSize: '0.72rem', padding: '4px 10px', height: 'fit-content' }}
-              onClick={() => onNavigate('bills')}
-            >
-              Review Bills →
-            </button>
-          </div>
-          <div className="metric-subtitle">
-            <span>Upcoming due reminders</span>
-          </div>
-        </div>
-
-        {/* Metric 5: This Week's Spend */}
-        <div className="metric-card">
-          <div className="metric-top">
-            <span className="metric-label">This Week's Spend</span>
-            <div className="metric-icon-box" style={{ background: 'rgba(245,158,11,0.12)', color: '#fbbf24' }}>
-              <CalendarDays size={18} />
-            </div>
-          </div>
-          <div className="metric-val" style={{ color: '#fbbf24' }}>
-            ₹{animatedWeekSpend.toLocaleString('en-IN')}
-          </div>
-          <div className="metric-subtitle">
-            <span>7-day rolling window</span>
-          </div>
-        </div>
-
-        {/* Metric 6: Year to Date Spend */}
-        <div className="metric-card">
-          <div className="metric-top">
-            <span className="metric-label">Year to Date Spend</span>
-            <div className="metric-icon-box" style={{ background: 'rgba(139,92,246,0.12)', color: '#a78bfa' }}>
-              <CalendarRange size={18} />
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px' }}>
-            <div className="metric-val" style={{ color: '#a78bfa' }}>
-              ₹{animatedYearSpend.toLocaleString('en-IN')}
-            </div>
-            <button
-              className="btn btn-secondary"
-              style={{ fontSize: '0.72rem', padding: '4px 10px', height: 'fit-content' }}
-              onClick={() => onNavigate('spending')}
-            >
-              Full Timeline →
-            </button>
-          </div>
-          <div className="metric-subtitle">
-            <span>Jan–{new Date().toLocaleString('en-IN', { month: 'short' })} {new Date().getFullYear()}</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Ingestion Channels Quick Summary Bar */}
-      <div className="panel" style={{ padding: '16px 20px', marginBottom: '24px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-              Data Ingestion Channels:
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-            <div
-              className="channel-pill"
-              style={{ background: 'rgba(139, 92, 246, 0.12)', borderColor: 'rgba(139, 92, 246, 0.3)', color: '#c084fc', cursor: 'pointer' }}
-              onClick={() => onNavigate('channels')}
-              title="Click to view mobile push & SMS records"
-            >
-              <Smartphone size={14} />
-              <span><b>{channels.notification_count || 0}</b> via Mobile (Push & SMS)</span>
-            </div>
-
-            <div
-              className="channel-pill"
-              style={{ background: 'rgba(56, 189, 248, 0.12)', borderColor: 'rgba(56, 189, 248, 0.3)', color: '#7dd3fc', cursor: 'pointer' }}
-              onClick={() => onNavigate('channels')}
-              title="Click to view Gmail sync records"
-            >
-              <Mail size={14} />
-              <span><b>{channels.email_count || 0}</b> via Gmail Sync</span>
-            </div>
-
-            <div
-              className="channel-pill"
-              style={{ background: 'rgba(16, 185, 129, 0.12)', borderColor: 'rgba(16, 185, 129, 0.3)', color: '#6ee7b7', cursor: 'pointer' }}
-              onClick={() => onNavigate('channels')}
-              title="Click to view cross-source unified records"
-            >
-              <Zap size={14} />
-              <span><b>{channels.unified_count || 0}</b> Cross-Source Unified</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Charts Grid Row */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '20px', marginBottom: '24px' }}>
-        {/* Category Donut */}
-        <div className="panel" style={{ margin: 0 }}>
-          <div className="panel-header">
-            <span className="panel-title">🍩 Category Breakdown</span>
-            <span style={{ fontSize: '0.74rem', color: '#64748b' }}>Top expense buckets</span>
-          </div>
-          <CategoryDonut data={category_breakdown} />
-        </div>
-
-        {/* Spend Trend Chart */}
-        <div className="panel" style={{ margin: 0 }}>
-          <div className="panel-header">
-            <span className="panel-title">📈 Spend Trend</span>
-            <span style={{ fontSize: '0.74rem', color: '#64748b' }}>Monthly historical cashflow</span>
-          </div>
-          <TrendChart data={monthly_trend} height={190} />
-        </div>
-      </div>
-
-      {/* Recent Transactions Panel */}
-      <div className="panel">
-        <div className="panel-header">
-          <span className="panel-title">⚡ Recent Transactions</span>
-          <button
-            className="btn btn-secondary"
-            style={{ fontSize: '0.76rem', padding: '6px 12px' }}
-            onClick={() => onNavigate('transactions')}
-          >
-            View All Transactions →
-          </button>
-        </div>
-
-        {recent_transactions.length === 0 ? (
-          <EmptyState
-            icon={Receipt}
-            title="No transactions captured yet"
-            description="Sync your Gmail inbox or trigger a UPI payment alert on your Android companion phone to start tracking."
-            actionText="Sync Gmail Statements"
-            onAction={onSyncGmail}
-          />
-        ) : (
-          <div className="table-wrapper">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>Date</th>
-                  <th>Merchant / Payee</th>
-                  <th>Category</th>
-                  <th>Channel Source</th>
-                  <th>Account</th>
-                  <th style={{ textAlign: 'right' }}>Amount</th>
-                </tr>
-              </thead>
+          <div className="table-wrapper" style={{ border: 'none' }}>
+            <table className="dx-recent-table">
               <tbody>
-                {recent_transactions.map((tx) => (
-                  <tr key={tx.id}>
-                    <td style={{ color: '#94a3b8', fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>
-                      {tx.date}{tx.time ? ` · ${tx.time}` : ''}
-                    </td>
-                    <td style={{ fontWeight: 600, color: '#f8fafc' }}>
-                      {tx.merchant}
-                    </td>
-                    <td>
-                      <span className="badge" style={{ background: 'rgba(255,255,255,0.06)', color: '#cbd5e1' }}>
-                        {tx.category}
-                      </span>
-                    </td>
-                    <td>
-                      <SourceBadge badgeText={tx.source_badge} />
-                    </td>
-                    <td style={{ color: '#64748b', fontFamily: 'var(--font-mono)' }}>
-                      •••• {tx.account_last4}
-                    </td>
-                    <td style={{ textAlign: 'right', fontWeight: 700, color: tx.type === 'credit' ? '#34d399' : '#fff' }}>
-                      {tx.type === 'credit' ? '+' : '-'}₹{Number(tx.amount).toFixed(2)}
+                {recent.map((t) => (
+                  <tr key={t.id}>
+                    <td className="dx-mono dx-muted" style={{ whiteSpace: 'nowrap' }}>{dayLabel(t.date)}</td>
+                    <td style={{ fontWeight: 600 }}>{t.merchant}</td>
+                    <td><span className="dx-pill soft">{t.type === 'investment' ? 'Investment' : t.category}</span></td>
+                    <td style={{ textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }} className="dx-mono">
+                      <span className={t.type === 'credit' ? 'dx-pos' : ''}>{t.type === 'credit' ? '+' : '-'}{inr(t.amount)}</span>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        )}
+        </section>
+
+        {/* 8 · Transparency */}
+        <section className="panel dx-details" aria-label="How these numbers are calculated">
+          <details>
+            <summary>How these numbers are calculated</summary>
+            <ul>
+              <li><b>Credit, debit and net</b> count real money movement only. Net = credit − debit. "This month" and "Year to date" run up to today (Indian time); rows dated in the future are ignored.</li>
+              <li><b>Not counted as spending or income:</b> transfers between your own accounts or wallets, and credit-card bill payments (the card purchases they settle are already counted).
+                {excluded.total > 0 && <> This year that is <b>{inr(excluded.total)}</b> ({excluded.transfers_count} transfer{excluded.transfers_count === 1 ? '' : 's'} {inr(excluded.transfers)}, {excluded.card_payments_count} card payment{excluded.card_payments_count === 1 ? '' : 's'} {inr(excluded.card_payments)}).</>}
+                {' '}If a transfer is miscounted, change its category to "Transfers" on the Transactions page.</li>
+              <li><b>Investments</b> (SIPs, mutual funds, IPO applications) are shown separately and never reduce net. SIP vs IPO is read from the payee name.</li>
+              <li><b>Bank statements</b> parsed from email are bills, not money leaving, so they are not in debit.</li>
+              <li><b>Versus last month</b> compares the same number of days of each month ({vs.basis}), so early in the month you are not compared with a whole month.</li>
+              <li><b>Savings rate</b> = (credit − debit) ÷ credit, shown only when there is income.</li>
+            </ul>
+            {unavailable.length > 0 && (
+              <>
+                <div className="dx-kpi-sub" style={{ marginTop: 14, fontWeight: 700 }}>Not shown, because it cannot be known reliably:</div>
+                <ul>
+                  {unavailable.map((u) => <li key={u.key}><b>{u.title}.</b> {u.reason}</li>)}
+                </ul>
+              </>
+            )}
+          </details>
+        </section>
       </div>
     </div>
   );
 }
-

@@ -40,6 +40,7 @@ final Map<String, ScreenBuilder> screens = {
         onFixPermissions: () {},
       ),
   'Transactions': (s) => TransactionsScreen(controller: TransactionsController(s, clock: () => fixedNow)),
+  'Transactions search form': (s) => TransactionsScreen(controller: TransactionsController(s, clock: () => fixedNow)),
   'Import': (s) => ImportScreen(controller: SmsImportController(s), onViewTransactions: (_) {}),
   'More': (s) => MoreScreen(onFixPermissions: () {}),
   'Sign in': (s) => const AuthScreen(),
@@ -70,6 +71,11 @@ Future<void> pumpScreen(WidgetTester tester, String name, {Size size = const Siz
     brightness: brightness,
   ));
   await tester.pumpAndSettle();
+  if (name == 'Transactions search form') {
+    // the unfolded form is the densest screen: check it too
+    await tester.tap(find.byKey(const Key('search_toggle')));
+    await tester.pumpAndSettle();
+  }
 }
 
 void main() {

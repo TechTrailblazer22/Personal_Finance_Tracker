@@ -101,6 +101,14 @@ class TxnQuery {
   final String startDate;
   final String endDate;
 
+  /// Part of a merchant name (case-insensitive); '' means any merchant.
+  final String merchant;
+
+  /// Inclusive amount bounds as typed ('' = no bound); account is the card / account's last 4 digits.
+  final String minAmount;
+  final String maxAmount;
+  final String account;
+
   final int limit;
   final int offset;
 
@@ -113,6 +121,10 @@ class TxnQuery {
     this.payee = '',
     this.startDate = '',
     this.endDate = '',
+    this.merchant = '',
+    this.minAmount = '',
+    this.maxAmount = '',
+    this.account = '',
     this.limit = 50,
     this.offset = 0,
   });
@@ -126,6 +138,10 @@ class TxnQuery {
     String? payee,
     String? startDate,
     String? endDate,
+    String? merchant,
+    String? minAmount,
+    String? maxAmount,
+    String? account,
     int? limit,
     int? offset,
   }) =>
@@ -138,11 +154,23 @@ class TxnQuery {
         payee: payee ?? this.payee,
         startDate: startDate ?? this.startDate,
         endDate: endDate ?? this.endDate,
+        merchant: merchant ?? this.merchant,
+        minAmount: minAmount ?? this.minAmount,
+        maxAmount: maxAmount ?? this.maxAmount,
+        account: account ?? this.account,
         limit: limit ?? this.limit,
         offset: offset ?? this.offset,
       );
 
-  bool get hasFilters => q.isNotEmpty || category != 'All' || type != 'All' || source != 'All';
+  bool get hasFilters =>
+      q.isNotEmpty ||
+      category != 'All' ||
+      type != 'All' ||
+      source != 'All' ||
+      merchant.isNotEmpty ||
+      minAmount.isNotEmpty ||
+      maxAmount.isNotEmpty ||
+      account.isNotEmpty;
 
   bool get hasRange => startDate.isNotEmpty || endDate.isNotEmpty;
 
@@ -155,6 +183,10 @@ class TxnQuery {
         if (payee.trim().isNotEmpty) 'payee': payee.trim(),
         if (startDate.isNotEmpty) 'start_date': startDate,
         if (endDate.isNotEmpty) 'end_date': endDate,
+        if (merchant.trim().isNotEmpty) 'merchant': merchant.trim(),
+        if (minAmount.trim().isNotEmpty) 'min_amount': minAmount.trim(),
+        if (maxAmount.trim().isNotEmpty) 'max_amount': maxAmount.trim(),
+        if (account.trim().isNotEmpty) 'account': account.trim(),
         'limit': '$limit',
         'offset': '$offset',
       };

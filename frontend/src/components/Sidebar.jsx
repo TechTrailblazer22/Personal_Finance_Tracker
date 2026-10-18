@@ -35,7 +35,7 @@ export default function Sidebar({
   const { user, logout } = useAuth();
 
   const financeNavItems = [
-    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'overview', label: 'Home', icon: LayoutDashboard },
     { id: 'transactions', label: 'Transactions', icon: Receipt, badge: stats?.transactions },
     { id: 'payees', label: 'Payees', icon: Users },
     { id: 'spending', label: 'Spending Timeline', icon: CalendarRange, highlight: true },

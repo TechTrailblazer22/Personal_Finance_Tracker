@@ -65,6 +65,7 @@ from src.db import (
     save_investment_from_record,
     save_transaction,
 )
+from src.dashboard import compute_dashboard
 from src.insights import InsightsEngine
 from src.llm_fallback import OllamaFallbackParser
 from src.models import TransactionRecord
@@ -1052,6 +1053,10 @@ def api_get_transactions(
     month: Optional[str] = Query(None, description="Filter by month key YYYY-MM"),
     week: Optional[str] = Query(None, description="Filter by week key YYYY-Wxx"),
     payee: Optional[str] = Query(None, description="Exact payee / merchant name (case-insensitive)"),
+    merchant: Optional[str] = Query(None, description="Part of a merchant name (case-insensitive)"),
+    min_amount: Optional[float] = Query(None, ge=0, description="Smallest amount to include"),
+    max_amount: Optional[float] = Query(None, ge=0, description="Largest amount to include"),
+    account: Optional[str] = Query(None, description="Account / card last 4 digits"),
     start_date: Optional[str] = Query(None, description="First day to include, YYYY-MM-DD"),
     end_date: Optional[str] = Query(None, description="Last day to include, YYYY-MM-DD"),
     limit: int = Query(100, ge=1, le=1000),
@@ -1064,6 +1069,19 @@ def api_get_transactions(
 
     if payee and payee.strip():
         filters.append(_merchant_key() == payee.strip().lower())
+
+    if merchant and merchant.strip():
+        filters.append(Transaction.merchant.icontains(merchant.strip(), autoescape=True))
+
+    if min_amount is not None and max_amount is not None and max_amount < min_amount:
+        raise HTTPException(status_code=400, detail="max_amount must not be less than min_amount")
+    if min_amount is not None:
+        filters.append(Transaction.amount >= min_amount)
+    if max_amount is not None:
+        filters.append(Transaction.amount <= max_amount)
+
+    if account and account.strip():
+        filters.append(Transaction.account_last4 == account.strip()[-4:])
 
     first_day = _parse_day(start_date, "start_date")
     last_day = _parse_day(end_date, "end_date")
@@ -1522,6 +1540,15 @@ def api_analytics_overview(
         "monthly_trend": monthly_trend,
         "recent_transactions": recent_items,
     }
+
+
+@app.get("/api/dashboard", tags=["Frontend API"])
+def api_dashboard(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Everything the home dashboard shows, computed in one place so every client agrees."""
+    return compute_dashboard(session, current_user, visible_user_ids(current_user))
 
 
 @app.get("/api/analytics/spending", tags=["Frontend API"])

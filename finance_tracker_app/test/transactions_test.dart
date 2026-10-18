@@ -1,6 +1,8 @@
 import 'package:finance_tracker_app/controllers/home_controller.dart' show LoadStatus;
 import 'package:finance_tracker_app/controllers/transactions_controller.dart';
 import 'package:finance_tracker_app/models/finance_models.dart';
+import 'package:finance_tracker_app/models/search_filters.dart';
+import 'package:finance_tracker_app/screens/import_screen.dart';
 import 'package:finance_tracker_app/screens/main_shell.dart';
 import 'package:finance_tracker_app/screens/transactions_screen.dart';
 import 'package:finance_tracker_app/services/app_services.dart';
@@ -93,7 +95,7 @@ void main() {
       expect(c.items.map((t) => t.merchant), ['Sept income', 'Old shop']);
     });
 
-    test('type, category and search filters narrow the list and the totals', () async {
+    test('type and category filters narrow the list and the totals, and clear returns to everything', () async {
       final c = controllerFor(servicesWith(ledger()));
       await c.refresh();
 
@@ -104,17 +106,151 @@ void main() {
 
       c.clearFilters();
       await pumpEventQueue();
+      expect(c.filters, SearchFilters.none);
+      expect(c.query.month, 'All');
+      expect(c.total, 6); // all time, nothing else
+
       c.setCategory('Food');
       await pumpEventQueue();
       expect(c.items.map((t) => t.merchant), ['Swiggy', 'Zomato']);
       expect(c.filtersActive, isTrue);
+    });
 
-      c.clearFilters();
-      await pumpEventQueue();
-      c.setSearch('  zom ');
-      await pumpEventQueue();
-      expect(c.items.single.merchant, 'Zomato');
-      expect(c.query.month, '2026-10'); // clearing keeps the month
+    group('searching with every criterion at once', () {
+      test('merchant is a partial, case-insensitive match combined with the date', () async {
+        final c = controllerFor(servicesWith(ledger()));
+        await c.refresh();
+
+        expect(c.applyFilters(SearchFilters.forMonth('2026-10').copyWith(merchant: '  ZOM ')), isTrue);
+        await pumpEventQueue();
+        expect(c.items.single.merchant, 'Zomato');
+        expect(c.query.merchant, 'ZOM');
+        expect(c.query.month, '2026-10');
+
+        // same text, another month: nothing, because the date still applies
+        expect(c.applyFilters(SearchFilters.forMonth('2026-09').copyWith(merchant: 'zom')), isTrue);
+        await pumpEventQueue();
+        expect(c.items, isEmpty);
+        expect(c.total, 0);
+        expect(c.summary.debit, 0);
+      });
+
+      test('Last 1 Month is a rolling window ending today, Last 2 Months reaches further back', () async {
+        final api = ledger();
+        final c = controllerFor(servicesWith(api)); // today is 18 Oct 2026
+        await c.refresh();
+
+        c.applyFilters(const SearchFilters(dateMode: DateMode.last1));
+        await pumpEventQueue();
+        expect(api.queries.last.startDate, '2026-09-18');
+        expect(api.queries.last.endDate, '2026-10-18');
+        expect(api.queries.last.month, 'All');
+        expect(c.items.map((t) => t.merchant), ['Electricity', 'Swiggy', 'Zomato', 'Salary Co', 'Sept income']); // Sept 2 is before the window
+
+        c.applyFilters(const SearchFilters(dateMode: DateMode.last2));
+        await pumpEventQueue();
+        expect(api.queries.last.startDate, '2026-08-18');
+        expect(c.total, 6);
+      });
+
+      test('Specific Month reaches historical months by month and year', () async {
+        final api = FakeFinanceApi(txns: [txn(1, 'Old', 10, date: '2024-03-09'), txn(2, 'New', 20, date: '2026-10-09')]);
+        final c = controllerFor(servicesWith(api));
+        await c.refresh();
+
+        c.applyFilters(const SearchFilters(dateMode: DateMode.month, month: 3, year: 2024));
+        await pumpEventQueue();
+        expect(api.queries.last.month, '2024-03');
+        expect(c.items.single.merchant, 'Old');
+        expect(c.periodLabel, 'March 2024');
+      });
+
+      test('custom range, type, amount range and account are all sent together', () async {
+        final api = FakeFinanceApi(txns: [
+          txn(1, 'Swiggy', 300, date: '2026-10-05', account: '1234'),
+          txn(2, 'Swiggy', 900, date: '2026-10-06', account: '1234'),
+          txn(3, 'Swiggy', 400, date: '2026-10-07', account: '9999'),
+          txn(4, 'Swiggy', 400, date: '2026-09-01', account: '1234'),
+          txn(5, 'Salary', 400, type: 'credit', date: '2026-10-07', account: '1234'),
+        ]);
+        final c = controllerFor(servicesWith(api));
+        await c.refresh();
+
+        const search = SearchFilters(
+          dateMode: DateMode.range,
+          from: '2026-10-01',
+          to: '2026-10-31',
+          merchant: 'swig',
+          type: 'debit',
+          minAmount: '350',
+          maxAmount: '1000',
+          account: 'XX1234',
+        );
+        expect(c.applyFilters(search), isTrue);
+        await pumpEventQueue();
+
+        final q = api.queries.last;
+        expect([q.startDate, q.endDate, q.merchant, q.type, q.minAmount, q.maxAmount, q.account], ['2026-10-01', '2026-10-31', 'swig', 'debit', '350', '1000', '1234']);
+        expect(c.items.map((t) => t.id), [2]);
+        expect(c.total, 1);
+        expect(c.summary.debit, 900);
+      });
+
+      test('an invalid search is refused and does not touch the list or call the server', () async {
+        final api = ledger();
+        final c = controllerFor(servicesWith(api));
+        await c.refresh();
+        final before = api.queries.length;
+        final shown = c.items.length;
+
+        expect(c.applyFilters(const SearchFilters(dateMode: DateMode.range, from: '2026-10-10', to: '2026-10-01')), isFalse);
+        expect(c.applyFilters(const SearchFilters(minAmount: '500', maxAmount: '100')), isFalse);
+        expect(c.applyFilters(const SearchFilters(dateMode: DateMode.month, month: 12, year: 2026)), isFalse); // future
+        expect(c.applyFilters(const SearchFilters(account: '12')), isFalse);
+        await pumpEventQueue();
+
+        expect(api.queries.length, before);
+        expect(c.items.length, shown);
+        expect(c.validate(const SearchFilters(dateMode: DateMode.month)).keys, containsAll(['month', 'year']));
+      });
+
+      test('a search that changes nothing does not hit the server again', () async {
+        final api = ledger();
+        final c = controllerFor(servicesWith(api));
+        await c.refresh();
+        final before = api.queries.length;
+        c.applyFilters(c.filters);
+        await pumpEventQueue();
+        expect(api.queries.length, before);
+      });
+
+      test('jumping to a month from elsewhere re-points the form (filtersVersion changes)', () async {
+        final c = controllerFor(servicesWith(ledger()));
+        await c.refresh();
+        final version = c.filtersVersion;
+        c.setMonth('2026-09');
+        await pumpEventQueue();
+        expect(c.filtersVersion, greaterThan(version));
+        expect(c.filters.month, 9);
+        expect(c.filters.year, 2026);
+      });
+
+      test('empty and error outcomes are reported, not hidden', () async {
+        final api = ledger();
+        final c = controllerFor(servicesWith(api));
+        await c.refresh();
+
+        c.applyFilters(const SearchFilters(merchant: 'nothing like this'));
+        await pumpEventQueue();
+        expect(c.status, LoadStatus.ready);
+        expect(c.total, 0);
+        expect(c.filtersActive, isTrue);
+
+        api.offline = true;
+        c.applyFilters(const SearchFilters(merchant: 'zomato'));
+        await pumpEventQueue();
+        expect(c.error, contains('No internet'));
+      });
     });
 
     test('rows are grouped by day', () async {
@@ -238,13 +374,73 @@ void main() {
       expect(find.text('+₹50,000.00'), findsOneWidget);
     });
 
-    testWidgets('picking another month reloads that month and its totals', (tester) async {
-      await pumpScreen(tester);
+    Future<void> openSearch(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('search_toggle')));
+      await tester.pumpAndSettle();
+    }
 
-      await tester.tap(find.byType(DropdownButtonFormField<String>).first);
+    Future<void> chooseOption(WidgetTester tester, Finder dropdown, String label) async {
+      await tester.ensureVisible(dropdown);
+      await tester.tap(dropdown);
       await tester.pumpAndSettle();
-      await tester.tap(find.text('September 2026').last);
+      await tester.tap(find.text(label).last);
       await tester.pumpAndSettle();
+    }
+
+    Future<void> pressSearch(WidgetTester tester) async {
+      await tester.ensureVisible(find.byKey(const Key('search_button')));
+      await tester.tap(find.byKey(const Key('search_button')));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the search button is labelled exactly "Search Transactions" and Import Transactions is always visible', (tester) async {
+      await pumpScreen(tester);
+      expect(find.byKey(const Key('import_transactions')), findsOneWidget);
+      expect(find.text('Import Transactions'), findsOneWidget);
+      expect(find.byKey(const Key('search_button')), findsNothing); // form is folded away until opened
+
+      await openSearch(tester);
+      expect(find.text('Search Transactions'), findsOneWidget);
+      expect(find.text('Clear filters'), findsOneWidget);
+    });
+
+    testWidgets('nothing is searched while typing: only the button applies the criteria', (tester) async {
+      final result = await pumpScreen(tester);
+      final before = result.api.queries.length;
+      await openSearch(tester);
+
+      await tester.enterText(find.byKey(const Key('merchant_field')), 'zom');
+      await tester.pumpAndSettle();
+      expect(result.api.queries.length, before);
+      expect(find.text('Swiggy', skipOffstage: false), findsOneWidget); // list unchanged
+
+      await pressSearch(tester);
+      expect(result.api.queries.last.merchant, 'zom');
+      expect(find.text('Zomato'), findsOneWidget);
+      expect(find.text('Swiggy', skipOffstage: false), findsNothing);
+      expect(find.byKey(const Key('search_form')), findsNothing); // folds away so the results are visible
+    });
+
+    testWidgets('shows the match count and the credit / debit / net of exactly the searched rows', (tester) async {
+      await pumpScreen(tester);
+      expect(find.byKey(const Key('match_count')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '4 matching transactions');
+
+      await openSearch(tester);
+      await tester.enterText(find.byKey(const Key('merchant_field')), 'zomato');
+      await pressSearch(tester);
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '1 matching transaction');
+      expect(find.text('₹450.00'), findsWidgets);
+      expect(find.text('Summary · October 2026'), findsOneWidget);
+    });
+
+    testWidgets('picking a specific month and year reloads that month and its totals', (tester) async {
+      await pumpScreen(tester);
+      await openSearch(tester);
+
+      await chooseOption(tester, find.byType(DropdownButtonFormField<DateMode>), 'Specific Month');
+      await chooseOption(tester, find.byKey(const ValueKey('month_pick_10')), 'September');
+      await pressSearch(tester);
 
       expect(find.text('Summary · September 2026'), findsOneWidget);
       expect(find.text('Old shop'), findsOneWidget);
@@ -252,43 +448,125 @@ void main() {
       expect(find.text('₹1,200.00'), findsOneWidget);
     });
 
-    testWidgets('filters apply from the sheet and are flagged on the summary', (tester) async {
-      await pumpScreen(tester);
+    testWidgets('Last 1 Month searches a rolling window and says which dates', (tester) async {
+      final result = await pumpScreen(tester);
+      await openSearch(tester);
 
-      await tester.tap(find.byKey(const Key('open_filters')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('filter_Type_credit')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Done'));
-      await tester.pumpAndSettle();
+      await chooseOption(tester, find.byType(DropdownButtonFormField<DateMode>), 'Last 1 Month');
+      expect(find.textContaining('Rolling window: 18 Sep 2026 – 18 Oct 2026'), findsOneWidget);
+      await pressSearch(tester);
 
-      expect(find.text('Summary · October 2026 (filtered)'), findsOneWidget);
-      expect(find.text('Salary Co'), findsOneWidget);
-      expect(find.text('Zomato'), findsNothing);
+      expect(result.api.queries.last.startDate, '2026-09-18');
+      expect(result.api.queries.last.endDate, '2026-10-18');
+      expect(find.text('Summary · Last 1 Month (18 Sep 2026 – 18 Oct 2026)'), findsOneWidget);
     });
 
-    testWidgets('search waits for a pause in typing, then filters; clear restores', (tester) async {
+    testWidgets('type, amount range and merchant combine; the filter count shows on the button', (tester) async {
       final result = await pumpScreen(tester);
-      final before = result.api.queries.length;
+      await openSearch(tester);
 
-      await tester.enterText(find.byKey(const Key('search_field')), 'zom');
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(result.api.queries.length, before); // still typing: no request yet
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pumpAndSettle();
-      expect(result.api.queries.last.q, 'zom');
+      await chooseOption(tester, find.byKey(const ValueKey('type_All')), 'Debit');
+      await tester.enterText(find.byKey(const Key('min_amount')), '400');
+      await tester.enterText(find.byKey(const Key('max_amount')), '500');
+      await pressSearch(tester);
+
+      final q = result.api.queries.last;
+      expect([q.type, q.minAmount, q.maxAmount], ['debit', '400', '500']);
       expect(find.text('Zomato'), findsOneWidget);
       expect(find.text('Swiggy'), findsNothing);
-
-      await tester.tap(find.byTooltip('Clear search'));
-      await tester.pumpAndSettle();
-      expect(find.text('Swiggy'), findsOneWidget);
+      expect(find.text('Type: debit'), findsOneWidget);
+      expect(find.text('At least ₹400'), findsNothing);
+      expect(find.text('₹400 – ₹500'), findsOneWidget);
     });
 
-    testWidgets('an empty month explains itself, and no-match search offers to clear', (tester) async {
+    testWidgets('invalid input is explained next to the field and nothing is searched', (tester) async {
+      final result = await pumpScreen(tester);
+      final before = result.api.queries.length;
+      await openSearch(tester);
+
+      await tester.enterText(find.byKey(const Key('min_amount')), '900');
+      await tester.enterText(find.byKey(const Key('max_amount')), '100');
+      await tester.enterText(find.byKey(const Key('account_field')), '12');
+      await pressSearch(tester);
+
+      expect(find.text('Maximum is below the minimum.'), findsOneWidget);
+      expect(find.text('Enter the last 4 digits.'), findsOneWidget);
+      expect(find.byKey(const Key('search_form')), findsOneWidget); // stays open
+      expect(result.api.queries.length, before);
+
+      // fixing a field clears just its message
+      await tester.enterText(find.byKey(const Key('account_field')), '1234');
+      await tester.pump();
+      expect(find.text('Enter the last 4 digits.'), findsNothing);
+      expect(find.text('Maximum is below the minimum.'), findsOneWidget);
+    });
+
+    testWidgets('a custom range needs a start or an end', (tester) async {
+      await pumpScreen(tester);
+      await openSearch(tester);
+      await chooseOption(tester, find.byType(DropdownButtonFormField<DateMode>), 'Custom Date Range');
+      expect(find.byKey(const Key('range_from')), findsOneWidget);
+      await pressSearch(tester);
+      expect(find.text('Pick a start or an end date.'), findsOneWidget);
+    });
+
+    testWidgets('Clear filters returns to all time and every transaction', (tester) async {
+      final result = await pumpScreen(tester);
+      await openSearch(tester);
+      await tester.enterText(find.byKey(const Key('merchant_field')), 'zomato');
+      await pressSearch(tester);
+      expect(find.text('Swiggy'), findsNothing);
+
+      await openSearch(tester);
+      await tester.ensureVisible(find.byKey(const Key('clear_filters_button')));
+      await tester.tap(find.byKey(const Key('clear_filters_button')));
+      await tester.pumpAndSettle();
+
+      expect(result.api.queries.last.month, 'All');
+      expect(result.api.queries.last.merchant, '');
+      expect(find.text('Summary · All time'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
+    });
+
+    testWidgets('the form follows the list when another tab changes the month', (tester) async {
+      phone(tester);
+      final services = servicesWith(ledger());
+      final controller = controllerFor(services);
+      await tester.pumpWidget(appHost(services, MediaQuery(data: const MediaQueryData(size: Size(432, 960)), child: TransactionsScreen(controller: controller))));
+      await tester.pumpAndSettle();
+      await openSearch(tester);
+
+      controller.setMonth('2026-09');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('month_pick_9')), findsOneWidget);
+    });
+
+    testWidgets('an empty month explains itself and offers to import', (tester) async {
       await pumpScreen(tester, month: '2025-01');
       expect(find.text('No transactions for January 2025'), findsOneWidget);
-      expect(find.textContaining('Import tab'), findsOneWidget);
+      expect(find.textContaining('Import Transactions'), findsWidgets);
+    });
+
+    testWidgets('a search with no matches offers to clear', (tester) async {
+      await pumpScreen(tester);
+      await openSearch(tester);
+      await tester.enterText(find.byKey(const Key('merchant_field')), 'zzzz');
+      await pressSearch(tester);
+
+      expect(find.text('No matches'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '0 matching transactions');
+      final clear = find.widgetWithText(FilledButton, 'Clear filters');
+      await tester.ensureVisible(clear);
+      await tester.tap(clear);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
+    });
+
+    testWidgets('Import Transactions opens the import screen, and viewing the result lands back here on that month', (tester) async {
+      await pumpScreen(tester);
+      await tester.tap(find.byKey(const Key('import_transactions')));
+      await tester.pumpAndSettle();
+      expect(find.byType(ImportScreen), findsOneWidget);
     });
 
     testWidgets('a connection failure shows a retry that works', (tester) async {
@@ -390,7 +668,7 @@ void main() {
       await pumpScreen(tester, api: api, pageSize: 20);
       expect(api.queries.length, 1);
 
-      await tester.drag(find.byType(Scrollable).last, const Offset(0, -6000));
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -6000));
       await tester.pumpAndSettle();
 
       expect(api.queries.length, greaterThan(1));
@@ -420,7 +698,9 @@ void main() {
       await tester.pumpWidget(appHost(services, const MainShell()));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('See all').first);
+      await tester.scrollUntilVisible(find.text('See all'), 300, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(find.text('See all'));
+      await tester.tap(find.text('See all'));
       await tester.pumpAndSettle();
 
       expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);

@@ -41,11 +41,43 @@ The app is a full client of the same backend as the website: **everything can be
 
 | Tab | What it does |
 |---|---|
-| **Home** | Is everything working? This month's credit / debit / net, upcoming bills, recent payments |
-| **Transactions** | Browse by month with credit / debit / net, search, filter, change category, "Not a transaction", add a cash entry |
-| **Import** | Import SMS history for a week, month, year, a specific month or a custom range; see its totals. Large imports are sent in retried, self-shrinking batches and anything undeliverable is kept for a one-tap Retry |
+| **Home** | Is everything working? The financial-health dashboard (below), computed by the server |
+| **Transactions** | The one place for transactions: **Search Transactions** (date, merchant and more, all applied together), the match count with credit / debit / net for exactly those rows, **Import Transactions**, change category, "Not a transaction", add a cash entry |
 | **Payees** (search icon on Transactions, also in the website sidebar) | Type a payee, pick it from the dropdown, see every transaction with them and the total credit / debit / net for all time, a month or a custom duration |
 | **More** | Account, permissions, bills, subscriptions, payment apps, activity, clear imports, Advanced |
+
+**Import Transactions** (a button on Home and on Transactions) imports SMS history for a week, month, year, a specific month or a custom range and shows its totals. Large imports are sent in retried, self-shrinking batches and anything undeliverable is kept for a one-tap Retry. On the website the same button opens the bank-statement / CSV importer. Duplicates are detected on the server and imported rows carry a source badge (SMS import, Bank statement...).
+
+## The dashboard (Home)
+
+Both clients draw `GET /api/dashboard`, so the website and the app always show the same numbers. Nothing is computed on the device and nothing is hard-coded.
+
+| Section | What it shows |
+|---|---|
+| Financial health | This month's net cash flow so far, the savings rate (blank when there was no income), change versus the same days of last month |
+| Cash flow | **Year to date** and **this month**: total credit, total debit, net |
+| Investments | Total **SIP**, total **IPO**, all investments, allocation. Never part of credit, debit or net |
+| Trends | 12-month credit vs debit chart (months with no data are marked, not drawn as zero), spending by category, largest transactions |
+| Coming up | Bills due or overdue, upcoming subscription charges, anomalies and price rises |
+| Recent | The latest transactions, and an **Import Transactions** shortcut |
+| Transparency | "How these numbers are calculated", what was excluded and how much |
+
+**Definitions** (also shown in the app under *How these numbers are calculated*):
+
+* Debit / credit / net use real money movement only (`debit` and `credit` rows). **Own-account transfers** (category *Transfers*, your own name, wallet top-ups) and **credit-card bill payments** (CRED, "credit card bill") are excluded, because the card purchases they settle are already counted. Bank statements (`bill` rows) are liabilities, not money leaving. Change a row's category to *Transfers* to correct a miscounted one.
+* **Investments** (type `investment`) are separate; SIP vs IPO is read from the payee text (`IPO - ...`, funds, SIPs).
+* **This month** = the calendar month up to today; **year to date** = 1 January up to today; all in Indian time; future-dated rows are ignored. **Versus last month** compares the same elapsed days of both months.
+* **Not shown, on purpose:** account balance, budget utilisation and investment returns, because the app only knows amounts that moved, not balances, budgets or market values. The dashboard says so instead of guessing.
+
+## Searching transactions
+
+The same search exists on the website and in the app. Nothing is applied while typing; pressing **Search Transactions** validates the form and searches with **all criteria together**.
+
+* **Date:** *Last 1 Month* and *Last 2 Months* are **rolling** (from the same day of the month back, through today; 18 Oct gives 18 Sep to 18 Oct, both included). *Specific Month* is a **calendar** month chosen by month **and** year, so any past month works. *Custom Date Range* is from / to inclusive, either end optional.
+* **Merchant:** partial, case-insensitive (`swig` finds *Swiggy Instamart*), combined with the date, never instead of it.
+* **Also:** type, category, minimum / maximum amount, account (last 4 digits), source.
+* **Results:** match count plus total credit, total debit and net of exactly the matching rows, shown as chips for the active criteria. *Clear filters* returns to all time. Invalid input (end before start, a future month, minimum above maximum) is explained next to the field and nothing is searched; empty and failed searches have their own states.
+* Totals here cover every matching row, including transfers and card payments (so searching "CRED" shows what you paid CRED); the Home dashboard leaves those out.
 
 ### Signing in
 Clients sign in (or create an account) with an **email and password**; the same account works on the website. Accounts created with **Google or Microsoft** have no password: open the website, go to your profile and set a **Mobile app password** once, then sign in to the app with the same email.

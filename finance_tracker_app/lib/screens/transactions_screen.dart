@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import '../controllers/home_controller.dart' show LoadStatus;
@@ -9,9 +7,12 @@ import '../services/app_services.dart';
 import '../ui/format.dart';
 import '../ui/txn_tile.dart';
 import '../ui/widgets.dart';
+import 'import_screen.dart';
 import 'payee_screen.dart';
+import 'search_panel.dart';
 
-/// Browse, search and fix transactions, one month at a time, with the month's credit / debit / net on top.
+/// The one place for transactions: search them (all criteria together), import more, and fix any of them,
+/// with credit / debit / net for exactly what was searched on top.
 class TransactionsScreen extends StatefulWidget {
   const TransactionsScreen({super.key, this.initialMonth, this.monthRequest = 0, this.controller});
 
@@ -29,9 +30,7 @@ class TransactionsScreen extends StatefulWidget {
 class _TransactionsScreenState extends State<TransactionsScreen> {
   TransactionsController? _controller;
   AppServices? _services;
-  final _search = TextEditingController();
   final _scroll = ScrollController();
-  Timer? _debounce;
 
   @override
   void didChangeDependencies() {
@@ -56,11 +55,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
   @override
   void dispose() {
-    _debounce?.cancel();
     _controller?.removeListener(_onChanged);
     _services?.dataVersion.removeListener(_reload);
     if (widget.controller == null) _controller?.dispose();
-    _search.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -75,12 +72,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     if (_scroll.hasClients && _scroll.position.extentAfter < 400) _controller?.loadMore();
   }
 
-  void _onSearchChanged(String text) {
-    _debounce?.cancel();
-    _debounce = Timer(const Duration(milliseconds: 350), () => _controller?.setSearch(text));
-    setState(() {}); // shows / hides the clear button
-  }
-
   void _toast(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -93,14 +84,16 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   void _openPayee(String? name) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PayeeScreen(initialPayee: name)));
 
-  Future<void> _openFilters() async {
-    final c = _controller!;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (ctx) => _FilterSheet(controller: c),
-    );
+  Future<void> _openImport() async {
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (ctx) => ImportScreen(
+        onViewTransactions: (month) {
+          Navigator.of(ctx).pop();
+          _controller?.setMonth(month);
+        },
+      ),
+    ));
+    _services?.notifyDataChanged(); // imported rows show up here, on Home, and in the payee list
   }
 
   Future<void> _openDetails(TxnItem item) async {
@@ -167,8 +160,6 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
   @override
   Widget build(BuildContext context) {
     final c = _controller!;
-    final theme = Theme.of(context);
-    final monthText = c.query.month == 'All' ? 'All time' : monthLabel(c.query.month);
 
     return Scaffold(
       appBar: AppBar(
@@ -188,229 +179,83 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         icon: const Icon(Icons.add),
         label: const Text('Add'),
       ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: DropdownButtonFormField<String>(
-                        key: ValueKey('month_picker_${c.query.month}'),
-                        initialValue: c.query.month,
-                        isExpanded: true,
-                        decoration: const InputDecoration(prefixIcon: Icon(Icons.calendar_month_outlined), contentPadding: EdgeInsets.symmetric(vertical: 12)),
-                        items: [
-                          const DropdownMenuItem(value: 'All', child: Text('All time')),
-                          for (final m in c.monthChoices) DropdownMenuItem(value: m, child: Text(monthLabel(m))),
-                        ],
-                        onChanged: (m) {
-                          if (m != null) c.setMonth(m);
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Badge(
-                      isLabelVisible: c.filtersActive,
-                      child: IconButton.filledTonal(
-                        key: const Key('open_filters'),
-                        tooltip: 'Filters',
-                        onPressed: _openFilters,
-                        icon: const Icon(Icons.tune),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  key: const Key('search_field'),
-                  controller: _search,
-                  onChanged: _onSearchChanged,
-                  textInputAction: TextInputAction.search,
-                  decoration: InputDecoration(
-                    hintText: 'Search merchant or amount',
-                    prefixIcon: const Icon(Icons.search),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
-                    suffixIcon: _search.text.isEmpty
-                        ? null
-                        : IconButton(
-                            tooltip: 'Clear search',
-                            icon: const Icon(Icons.close),
-                            onPressed: () {
-                              _search.clear();
-                              _debounce?.cancel();
-                              c.setSearch('');
-                              setState(() {});
-                            },
-                          ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Expanded(
-            child: RefreshIndicator(
-              onRefresh: c.refresh,
-              child: switch (c.status) {
-                LoadStatus.loading => ListView(
-                    key: const Key('transactions_loading'),
-                    padding: const EdgeInsets.all(16),
-                    children: const [SkeletonBox(height: 96), SizedBox(height: 16), SkeletonBox(height: 220)],
-                  ),
-                LoadStatus.error => ListView(children: [
-                    SizedBox(height: 380, child: ErrorState(message: c.error ?? 'Please try again.', onRetry: c.refresh)),
-                  ]),
-                LoadStatus.ready => _list(context, c, theme, monthText),
-              },
-            ),
-          ),
-        ],
+      body: RefreshIndicator(
+        onRefresh: c.refresh,
+        // One list for every state, so the search form keeps what was typed while results load
+        child: ListView(
+          controller: _scroll,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+          children: [
+            SearchPanel(key: const ValueKey('search_panel'), controller: c, onImport: _openImport),
+            const SizedBox(height: 12),
+            ..._results(context, c, Theme.of(context)),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _list(BuildContext context, TransactionsController c, ThemeData theme, String monthText) {
+  List<Widget> _results(BuildContext context, TransactionsController c, ThemeData theme) {
+    switch (c.status) {
+      case LoadStatus.loading:
+        return const [
+          Column(
+            key: Key('transactions_loading'),
+            children: [SkeletonBox(height: 96), SizedBox(height: 16), SkeletonBox(height: 220)],
+          ),
+        ];
+      case LoadStatus.error:
+        return [SizedBox(height: 380, child: ErrorState(message: c.error ?? 'Please try again.', onRetry: c.refresh))];
+      case LoadStatus.ready:
+        break;
+    }
+
     final days = c.days;
-
-    return ListView(
-      controller: _scroll,
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-      children: [
-        SectionCard(
-          title: 'Summary · $monthText${c.filtersActive ? ' (filtered)' : ''}',
-          child: SummaryRow(summary: c.summary),
+    return [
+      ResultsHeader(total: c.total, periodLabel: c.periodLabel, child: SummaryRow(summary: c.summary)),
+      const SizedBox(height: 12),
+      if (days.isEmpty)
+        SizedBox(
+          height: 380,
+          child: EmptyState(
+            icon: Icons.receipt_long_outlined,
+            title: c.filtersActive ? 'No matches' : 'No transactions for ${c.periodLabel}',
+            message: c.filtersActive
+                ? 'Nothing matches all of these filters together. Widen the dates, shorten the merchant text, or clear filters.'
+                : 'Import your messages or a statement with Import Transactions, or add one yourself with the Add button.',
+            actionLabel: c.filtersActive ? 'Clear filters' : 'Import Transactions',
+            onAction: c.filtersActive ? c.clearFilters : _openImport,
+          ),
         ),
-        const SizedBox(height: 12),
-        if (days.isEmpty)
-          SizedBox(
-            height: 300,
-            child: EmptyState(
-              icon: Icons.receipt_long_outlined,
-              title: c.filtersActive ? 'No matches' : 'No transactions for $monthText',
-              message: c.filtersActive
-                  ? 'Try a different search or clear the filters.'
-                  : 'Import your SMS history from the Import tab, or add one yourself with the Add button.',
-              actionLabel: c.filtersActive ? 'Clear filters' : null,
-              onAction: c.filtersActive
-                  ? () {
-                      _search.clear();
-                      c.clearFilters();
-                    }
-                  : null,
+      for (final day in days) ...[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
+          child: Semantics(
+            header: true,
+            child: Text(
+              friendlyDay(day.day),
+              style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w700),
             ),
           ),
-        for (final day in days) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
-            child: Semantics(
-              header: true,
-              child: Text(
-                friendlyDay(day.day),
-                style: theme.textTheme.labelLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-          for (final item in day.items)
-            TxnTile(item: item, showDay: false, onTap: () => _openDetails(item), onLongPress: () => _openDetails(item)),
-        ],
-        if (c.loadingMore) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
-        if (c.loadMoreError != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: InfoBanner(message: c.loadMoreError!, tone: Tone.bad, actionLabel: 'Retry', onAction: c.loadMore),
-          ),
-        if (!c.hasMore && days.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Center(
-              child: Text('${c.total} transaction${c.total == 1 ? '' : 's'}', style: theme.textTheme.bodySmall),
-            ),
-          ),
+        ),
+        for (final item in day.items)
+          TxnTile(item: item, showDay: false, onTap: () => _openDetails(item), onLongPress: () => _openDetails(item)),
       ],
-    );
-  }
-}
-
-// ---- filter sheet ---------------------------------------------------------------------------
-
-class _FilterSheet extends StatelessWidget {
-  const _FilterSheet({required this.controller});
-
-  final TransactionsController controller;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) {
-        final q = controller.query;
-        final theme = Theme.of(context);
-
-        Widget group(String title, List<(String, String)> options, String selected, void Function(String) onPick) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 8),
-                  child: Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
-                ),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    for (final (value, label) in options)
-                      ChoiceChip(
-                        key: Key('filter_${title}_$value'),
-                        label: Text(label),
-                        selected: selected == value,
-                        onSelected: (_) => onPick(value),
-                      ),
-                  ],
-                ),
-              ],
-            );
-
-        return SafeArea(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Filters', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
-                group(
-                  'Type',
-                  const [('All', 'All'), ('debit', 'Debit'), ('credit', 'Credit'), ('bill', 'Bills'), ('investment', 'Investments')],
-                  q.type,
-                  controller.setType,
-                ),
-                group(
-                  'Category',
-                  [('All', 'All'), for (final c in controller.categories) (c, c)],
-                  q.category,
-                  controller.setCategory,
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        key: const Key('filters_clear'),
-                        onPressed: controller.filtersActive ? controller.clearFilters : null,
-                        child: const Text('Clear'),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(child: FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Done'))),
-                  ],
-                ),
-              ],
-            ),
+      if (c.loadingMore) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
+      if (c.loadMoreError != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: InfoBanner(message: c.loadMoreError!, tone: Tone.bad, actionLabel: 'Retry', onAction: c.loadMore),
+        ),
+      if (!c.hasMore && days.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Center(
+            child: Text('${c.total} transaction${c.total == 1 ? '' : 's'}', style: theme.textTheme.bodySmall),
           ),
-        );
-      },
-    );
+        ),
+    ];
   }
 }
 

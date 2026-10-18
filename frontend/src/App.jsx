@@ -28,11 +28,20 @@ import PayeeExplorer from './pages/PayeeExplorer';
 
 // API Client
 import { api } from './api';
+import { createLatestGate } from './utils/latestRequest';
+
+const localDay = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 function DashboardContent() {
   const { isAuthenticated, isLoading } = useAuth();
   const [activePage, setActivePage] = useState('overview');
-  const [overviewData, setOverviewData] = useState(null);
+  const [dashboard, setDashboard] = useState(null);
+  const [dashboardLoading, setDashboardLoading] = useState(true);
+  const [dashboardError, setDashboardError] = useState('');
+  const [pendingImport, setPendingImport] = useState(false);
   const [listenerHealth, setListenerHealth] = useState(null);
   const [systemStats, setSystemStats] = useState(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -43,6 +52,8 @@ function DashboardContent() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [requestedPayee, setRequestedPayee] = useState(null);
   const lastCountRef = useRef(null);
+  const dashboardGate = useRef(createLatestGate());
+  const dashboardDayRef = useRef(null);
 
   const showToast = (message, type = 'info') => {
     const id = Date.now() + Math.random().toString(36).substr(2, 4);
@@ -57,12 +68,12 @@ function DashboardContent() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
 
-  const loadGlobalData = async (silent = false) => {
+  const loadGlobalData = async (silent = false, forceDashboard = false) => {
     if (!isAuthenticated) return;
     try {
       if (!silent) setIsRefreshing(true);
-      // The cheap health probe runs on every poll; the heavy overview aggregate is only
-      // refetched on explicit/first loads or when the transaction count actually changed.
+      // The cheap health probe runs on every poll; the dashboard aggregate is only refetched on
+      // explicit/first loads or when the transaction count actually changed.
       const health = await api.getHealth().catch((err) => {
         console.warn('Health fetch notice:', err.message);
         return null;
@@ -70,25 +81,27 @@ function DashboardContent() {
       const healthCount = health?.stats?.transactions;
       const countChanged =
         healthCount !== undefined && lastCountRef.current !== null && healthCount !== lastCountRef.current;
-      const needOverview = !silent || countChanged || lastCountRef.current === null;
-      const overview = needOverview
-        ? await api.getOverview().catch((err) => {
-            console.warn('Overview fetch notice:', err.message);
-            return null;
-          })
-        : null;
+      // The day rolling over changes what "this month" and "today" mean even if nothing new arrived
+      const dayChanged = dashboardDayRef.current !== null && dashboardDayRef.current !== localDay();
+      const needDashboard = !silent || forceDashboard || countChanged || dayChanged || lastCountRef.current === null;
       if (healthCount !== undefined) lastCountRef.current = healthCount;
 
-      if (overview) {
-        setOverviewData(overview);
-      } else if (needOverview) {
-        setOverviewData((prev) => prev || {
-          kpis: { month_spend: 0, month_inflow: 0, net_balance: 0, total_spend: 0, total_credits: 0, pending_bills: 0, expense_count: 0 },
-          channels: { notification_count: 0, email_count: 0, unified_count: 0, total_records: 0 },
-          category_breakdown: [],
-          monthly_trend: [],
-          recent_transactions: [],
-        });
+      if (needDashboard) {
+        const requestId = dashboardGate.current.begin();
+        if (!silent) setDashboardLoading(true);
+        try {
+          const fresh = await api.getDashboard();
+          if (dashboardGate.current.isLatest(requestId)) {
+            setDashboard(fresh);
+            dashboardDayRef.current = localDay();
+            setDashboardError('');
+          }
+        } catch (err) {
+          console.warn('Dashboard fetch notice:', err.message);
+          if (dashboardGate.current.isLatest(requestId)) setDashboardError(err.message || 'The server could not be reached.');
+        } finally {
+          if (dashboardGate.current.isLatest(requestId)) setDashboardLoading(false);
+        }
       }
 
       if (health && health.stats) {
@@ -145,6 +158,13 @@ function DashboardContent() {
     }
   }, [isAuthenticated]);
 
+  // Coming back to Home shows fresh numbers (e.g. after a category was changed or rows were imported)
+  useEffect(() => {
+    if (isAuthenticated && activePage === 'overview' && lastCountRef.current !== null) {
+      loadGlobalData(true, true);
+    }
+  }, [activePage]);
+
   const handleSyncGmail = async () => {
     try {
       setIsSyncing(true);
@@ -159,17 +179,23 @@ function DashboardContent() {
     }
   };
 
+  // Jumps to Transactions and opens the import panel, from anywhere
+  const openImport = () => {
+    setActivePage('transactions');
+    setPendingImport(true);
+  };
+
   const getPageMeta = () => {
     switch (activePage) {
       case 'overview':
         return {
-          title: 'Financial Overview',
-          subtitle: 'Real-time dashboard summarizing cashflow, expense categories, and recent transactions',
+          title: 'Home',
+          subtitle: 'Where you stand this month and this year: cash flow, investments, spending and what is coming up',
         };
       case 'transactions':
         return {
-          title: 'Transaction Ledger',
-          subtitle: 'Searchable ledger with multi-channel source badges, inline categorization, and CSV export',
+          title: 'Transactions',
+          subtitle: 'Search, import and review every transaction, with totals for exactly what you searched',
         };
       case 'payees':
         return {
@@ -277,10 +303,12 @@ function DashboardContent() {
         <div key={activePage} className="page-transition-wrapper">
           {activePage === 'overview' && (
             <Overview
-              overviewData={overviewData}
+              dashboard={dashboard}
+              loading={dashboardLoading}
+              error={dashboardError}
+              onRetry={() => loadGlobalData()}
               onNavigate={setActivePage}
-              onSyncGmail={handleSyncGmail}
-              isSyncing={isSyncing}
+              onImport={openImport}
             />
           )}
           {activePage === 'transactions' && (
@@ -288,6 +316,8 @@ function DashboardContent() {
               onShowToast={showToast}
               refreshKey={refreshKey}
               onSyncGmail={handleSyncGmail}
+              pendingImport={pendingImport}
+              onImportHandled={() => setPendingImport(false)}
               onOpenPayee={(name) => {
                 setRequestedPayee(name);
                 setActivePage('payees');

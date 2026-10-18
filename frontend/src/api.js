@@ -134,6 +134,12 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Home dashboard: every KPI computed on the server so the website and the app agree
+  async getDashboard() {
+    const res = await authFetch(`${BASE_URL}/dashboard`);
+    return handleResponse(res);
+  },
+
   // Analytics Overview
   async getOverview() {
     const res = await authFetch(`${BASE_URL}/analytics/overview`);
@@ -156,6 +162,10 @@ export const api = {
     if (params.month && params.month !== 'All') searchParams.set('month', params.month);
     if (params.week && params.week !== 'All') searchParams.set('week', params.week);
     if (params.payee) searchParams.set('payee', params.payee);
+    if (params.merchant) searchParams.set('merchant', params.merchant);
+    if (params.min_amount !== undefined && params.min_amount !== '') searchParams.set('min_amount', params.min_amount);
+    if (params.max_amount !== undefined && params.max_amount !== '') searchParams.set('max_amount', params.max_amount);
+    if (params.account) searchParams.set('account', params.account);
     if (params.start_date) searchParams.set('start_date', params.start_date);
     if (params.end_date) searchParams.set('end_date', params.end_date);
     if (params.limit) searchParams.set('limit', params.limit);

@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import '../models/dashboard_data.dart';
 import '../models/finance_models.dart';
 import 'storage_service.dart';
 
@@ -28,6 +29,9 @@ class ApiException implements Exception {
 abstract class FinanceApi {
   Future<AuthResult> signIn(String email, String password);
   Future<AuthResult> register(String name, String email, String password);
+
+  /// Every KPI on Home, computed by the server (the website shows the same numbers).
+  Future<DashboardData> dashboard();
 
   Future<TransactionPage> transactions(TxnQuery query);
 
@@ -162,6 +166,9 @@ class HttpFinanceApi implements FinanceApi {
     if (json is Map) return Map<String, dynamic>.from(json);
     throw const ApiException(ApiErrorKind.server, 'Unexpected response from the server.');
   }
+
+  @override
+  Future<DashboardData> dashboard() async => DashboardData.fromJson(_map(await _send('GET', '/dashboard')));
 
   @override
   Future<TransactionPage> transactions(TxnQuery query) async =>

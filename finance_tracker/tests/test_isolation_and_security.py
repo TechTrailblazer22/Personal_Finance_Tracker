@@ -72,6 +72,7 @@ class IsolationTestCase(unittest.TestCase):
                 category=kw.pop("category", "Other"),
                 source=kw.pop("source", "notification"),
                 sources=kw.pop("sources", "notification"),
+                account_last4=kw.pop("account_last4", None),
                 dedup_hash=f"{user_id}|{merchant}|{amount}|{kw.get('n', '')}|{datetime.now().timestamp()}",
             )
             s.add(t)

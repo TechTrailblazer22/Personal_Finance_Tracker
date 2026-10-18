@@ -24,6 +24,8 @@ VALID_CATEGORIES = [
     "Entertainment",
     "Investments",
     "Subscriptions",
+    # Own-account transfers and similar: kept in the ledger but left out of income, spending and savings
+    "Transfers",
     "Other",
 ]
 

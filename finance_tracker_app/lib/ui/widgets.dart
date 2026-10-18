@@ -34,7 +34,8 @@ class SectionCard extends StatelessWidget {
                           child: Text(title!, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
                         ),
                       ),
-                    if (trailing != null) trailing!,
+                    // Flexible, so a long trailing note or large text size squeezes it rather than overflowing
+                    if (trailing != null) Flexible(child: trailing!),
                   ],
                 ),
               ),

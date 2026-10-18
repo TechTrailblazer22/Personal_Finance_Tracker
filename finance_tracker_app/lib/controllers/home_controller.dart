@@ -1,8 +1,7 @@
 import 'package:flutter/foundation.dart';
 
-import '../models/finance_models.dart';
+import '../models/dashboard_data.dart';
 import '../models/permission_state.dart';
-import '../models/period_summary.dart';
 import '../services/app_services.dart';
 import '../services/finance_api.dart';
 import '../services/latest_request.dart';
@@ -13,25 +12,8 @@ enum LoadStatus { loading, ready, error }
 /// The one-line answer to "is it working?" shown at the top of Home.
 enum HomeHealth { ok, needsPermission, offline }
 
-class _Outcome<T> {
-  _Outcome.value(this.value) : error = null;
-  _Outcome.error(this.error) : value = null;
-
-  final T? value;
-  final Object? error;
-  bool get failed => error != null;
-}
-
-Future<_Outcome<T>> _attempt<T>(Future<T> Function() body) async {
-  try {
-    return _Outcome.value(await body());
-  } catch (e) {
-    return _Outcome.error(e);
-  }
-}
-
-/// Loads everything Home shows. Each section is fetched independently, so one failing call
-/// (say, bills) never blanks the whole screen; only a total failure becomes an error state.
+/// Loads everything Home shows from one server call (`/api/dashboard`), so every figure comes from the
+/// same snapshot. The phone's own status (permissions, last capture) is read locally and never blocks it.
 class HomeController extends ChangeNotifier {
   HomeController(this._services, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
 
@@ -42,14 +24,15 @@ class HomeController extends ChangeNotifier {
   LoadStatus status = LoadStatus.loading;
   String? error;
 
-  PeriodSummary summary = PeriodSummary.empty;
-  List<TxnItem> recent = const [];
-  List<BillItem> pendingBills = const [];
+  /// The last good dashboard. Kept when a refresh fails, with [refreshError] explaining why it may be stale.
+  DashboardData? data;
+  String? refreshError;
+
   DateTime? lastCapture;
   bool permissionsOk = true;
   bool serverReachable = true;
 
-  /// 'YYYY-MM' of the month shown in the summary card.
+  /// 'YYYY-MM' of the current month, for "See all" links.
   String get monthKey => recentMonthKeys(_clock(), count: 1).first;
 
   HomeHealth get health {
@@ -65,48 +48,51 @@ class HomeController extends ChangeNotifier {
       notifyListeners();
     }
 
-    final api = _services.api;
-    final month = _attempt(() => api.transactions(TxnQuery(month: monthKey, limit: 1)));
-    final latest = _attempt(() => api.transactions(const TxnQuery(limit: 5)));
-    final bills = _attempt(api.bills);
-    final perms = _attempt(() async {
+    DashboardData? fresh;
+    Object? failure;
+    try {
+      fresh = await _services.api.dashboard();
+    } catch (e) {
+      failure = e;
+    }
+
+    bool? permsOk;
+    try {
       final sms = await _services.permissions.status(AppPermission.sms);
       final access = await _services.permissions.status(AppPermission.notificationAccess);
-      return sms == PermStatus.granted && access == PermStatus.granted;
-    });
-    final capture = _attempt(_services.captureLog.lastDelivered);
+      permsOk = sms == PermStatus.granted && access == PermStatus.granted;
+    } catch (_) {}
 
-    final monthResult = await month;
-    final latestResult = await latest;
-    final billsResult = await bills;
-    final permsResult = await perms;
-    final captureResult = await capture;
+    DateTime? capture;
+    try {
+      capture = await _services.captureLog.lastDelivered();
+    } catch (_) {}
 
     if (!_gate.isLatest(id)) return; // a newer refresh superseded this one
 
-    if (monthResult.failed && latestResult.failed) {
-      serverReachable = false;
-      if (status != LoadStatus.ready) {
-        status = LoadStatus.error;
-        error = _describe(monthResult.error);
-      }
-    } else {
+    if (fresh != null) {
       serverReachable = true;
+      data = fresh;
       status = LoadStatus.ready;
       error = null;
-      if (!monthResult.failed) summary = monthResult.value!.summary;
-      if (!latestResult.failed) recent = latestResult.value!.items;
-      if (!billsResult.failed) {
-        pendingBills = billsResult.value!.items.where((b) => !b.isPaid).take(3).toList();
+      refreshError = null;
+    } else {
+      serverReachable = false;
+      if (data == null) {
+        status = LoadStatus.error;
+        error = _describe(failure);
+      } else {
+        status = LoadStatus.ready; // keep showing the last numbers, but say they may be old
+        refreshError = _describe(failure);
       }
     }
-    if (!permsResult.failed) permissionsOk = permsResult.value!;
-    if (!captureResult.failed) lastCapture = captureResult.value;
+    if (permsOk != null) permissionsOk = permsOk;
+    if (capture != null) lastCapture = capture;
     notifyListeners();
   }
 
   /// Mark a bill paid, then refresh. Returns an error message to show, or null on success.
-  Future<String?> payBill(BillItem bill) async {
+  Future<String?> payBill(DueBill bill) async {
     try {
       await _services.api.payBill(bill.id);
     } catch (e) {

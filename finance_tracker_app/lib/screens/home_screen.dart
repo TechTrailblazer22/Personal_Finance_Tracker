@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../controllers/home_controller.dart';
-import '../models/finance_models.dart';
+import '../models/dashboard_data.dart';
 import '../services/app_services.dart';
 import '../ui/format.dart';
-import '../ui/txn_tile.dart';
 import '../ui/widgets.dart';
+import 'home_widgets.dart';
 
-/// The first thing a client sees: is everything working, how is this month going, what needs doing.
+/// The first thing a client sees: is everything working, how is the month and the year going, what needs doing.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
@@ -69,11 +69,11 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _payBill(BillItem bill) async {
+  Future<void> _payBill(DueBill bill) async {
     final problem = await _controller!.payBill(bill);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(problem ?? '${bill.billerName} marked as paid')),
+      SnackBar(content: Text(problem ?? '${bill.name} marked as paid')),
     );
   }
 
@@ -111,74 +111,112 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
   Widget _content(BuildContext context, HomeController c) {
-    final theme = Theme.of(context);
+    final data = c.data!;
+    const gap = SizedBox(height: 16);
+
+    Widget heading(String text) => Padding(
+          padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
+          child: Semantics(
+            header: true,
+            child: Text(
+              text.toUpperCase(),
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(letterSpacing: 1, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+          ),
+        );
+
+    if (!data.hasTransactions) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        children: [
+          _StatusCard(controller: c, onFix: widget.onFixPermissions),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 480,
+            child: EmptyState(
+              icon: Icons.receipt_long_outlined,
+              title: 'Your dashboard is waiting for data',
+              message: 'Import your messages, or let the app capture payments as they happen. Your income, spending and investments will show up here automatically.',
+              actionLabel: 'Import Transactions',
+              onAction: widget.onOpenImport,
+            ),
+          ),
+        ],
+      );
+    }
 
     return ListView(
+      key: const Key('home_content'),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
         _StatusCard(controller: c, onFix: widget.onFixPermissions),
-        const SizedBox(height: 16),
-        SectionCard(
-          title: monthLabel(c.monthKey),
-          trailing: TextButton(
-            onPressed: () => widget.onOpenTransactions(month: c.monthKey),
-            child: const Text('See all'),
+        if (c.refreshError != null) ...[
+          const SizedBox(height: 12),
+          InfoBanner(
+            key: const Key('stale_banner'),
+            message: "Couldn't refresh just now, so these figures may be slightly out of date. ${c.refreshError}",
+            tone: Tone.warn,
+            actionLabel: 'Retry',
+            onAction: c.load,
           ),
-          child: SummaryRow(summary: c.summary),
+        ],
+        gap,
+        HealthHero(data: data),
+        if (!data.hasMonthData) ...[
+          const SizedBox(height: 12),
+          InfoBanner(
+            message: 'Nothing has been recorded for ${data.month.label} yet, so the monthly figures are zero. Year to date and history are unaffected.',
+            icon: Icons.event_busy_outlined,
+          ),
+        ],
+        heading('Cash flow'),
+        CashFlowCard(
+          key: const Key('month_card'),
+          title: 'This month · ${data.month.label}',
+          note: 'Actual, up to today',
+          flow: data.month.flow,
+          versus: data.hasMonthData || data.month.versusLast.previousHasData ? data.month.versusLast : null,
+        ),
+        gap,
+        CashFlowCard(
+          key: const Key('ytd_card'),
+          title: 'Year to date · ${data.ytd.label}',
+          note: 'Actual, 1 Jan to today',
+          flow: data.ytd.flow,
+        ),
+        heading('Investments'),
+        InvestmentsCard(investments: data.investments),
+        heading('Trends'),
+        SectionCard(
+          key: const Key('trend_card'),
+          title: 'Monthly cash flow',
+          trailing: Text('Last 12 months', style: Theme.of(context).textTheme.bodySmall),
+          child: TrendChart(trend: data.trend, currentKey: data.month.key),
+        ),
+        gap,
+        CategoriesCard(monthLabel: data.month.label, debit: data.month.flow.debit, categories: data.categories),
+        gap,
+        LargestCard(debits: data.largestDebits, credits: data.largestCredits),
+        if (data.alerts.isNotEmpty || data.bills.isNotEmpty || data.subscriptions.isNotEmpty || data.recurringCount > 0) ...[
+          heading('Coming up & alerts'),
+          CommitmentsCard(data: data, onPay: _payBill),
+          if (data.alerts.isNotEmpty) ...[gap, AlertsCard(alerts: data.alerts)],
+        ],
+        heading('Recent activity'),
+        RecentCard(
+          recent: data.recent,
+          onSeeAll: () => widget.onOpenTransactions(),
+          onTap: (t) => widget.onOpenTransactions(month: t.date.length >= 7 ? t.date.substring(0, 7) : null),
         ),
         const SizedBox(height: 12),
         FilledButton.icon(
           key: const Key('home_import'),
           onPressed: widget.onOpenImport,
-          icon: const Icon(Icons.sms_outlined),
-          label: const Text('Import messages'),
+          icon: const Icon(Icons.upload_file_outlined),
+          label: const Text('Import Transactions'),
         ),
-        if (c.pendingBills.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          SectionCard(
-            title: 'Upcoming bills',
-            child: Column(
-              children: [
-                for (final bill in c.pendingBills)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(bill.billerName, style: const TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text('Due ${friendlyDay(bill.dueDate)} · ${formatInr(bill.amountDue)}'),
-                    trailing: TextButton(
-                      key: Key('pay_${bill.id}'),
-                      onPressed: () => _payBill(bill),
-                      child: const Text('Mark paid'),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-        const SizedBox(height: 16),
-        SectionCard(
-          title: 'Recent transactions',
-          trailing: c.recent.isEmpty
-              ? null
-              : TextButton(onPressed: () => widget.onOpenTransactions(), child: const Text('See all')),
-          child: c.recent.isEmpty
-              ? Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Column(
-                    children: [
-                      Text(
-                        'Nothing here yet. Import your SMS history, or make a payment: it will appear on its own.',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
-                      ),
-                    ],
-                  ),
-                )
-              : Column(
-                  children: [
-                    for (final t in c.recent) TxnTile(item: t, onTap: () => widget.onOpenTransactions(month: t.displayDate.length >= 7 ? t.displayDate.substring(0, 7) : null)),
-                  ],
-                ),
-        ),
+        heading('Transparency'),
+        HowCalculatedCard(data: data),
         const SizedBox(height: 8),
         Center(
           child: TextButton.icon(
