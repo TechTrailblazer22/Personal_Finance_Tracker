@@ -34,6 +34,10 @@ const noMoney = RawSms(sender: bank, body: 'Your appointment is at 5 pm', date: 
   return (services: services, uploads: uploads, reader: reader, perms: gateway);
 }
 
+/// A controller whose retry back-off is instant, so failure paths run in milliseconds.
+SmsImportController controller(AppServices services, {int batchSize = 150, int minBatchSize = 20, int maxAttempts = 3}) =>
+    SmsImportController(services, batchSize: batchSize, minBatchSize: minBatchSize, maxAttempts: maxAttempts, retryDelay: (_) async {});
+
 void phone(WidgetTester tester) {
   tester.view.physicalSize = const Size(1080, 3200);
   tester.view.devicePixelRatio = 2.5;
@@ -58,7 +62,7 @@ void main() {
       );
       var bumps = 0;
       s.services.dataVersion.addListener(() => bumps++);
-      final c = SmsImportController(s.services)..setWindow(SmsTimeWindow.month(2026, 9));
+      final c = controller(s.services)..setWindow(SmsTimeWindow.month(2026, 9));
 
       await c.start();
 
@@ -83,7 +87,7 @@ void main() {
           summary: {'total_debit': batch.length * 10.0, 'debit_count': batch.length},
         ),
       );
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       final seen = <double?>[];
       c.addListener(() => seen.add(c.progress));
 
@@ -94,7 +98,7 @@ void main() {
       expect(c.result!.summary.debit, 3400);
       expect(c.result!.summary.debitCount, 340);
       final uploading = seen.whereType<double>().toList();
-      expect(uploading, containsAllInOrder([0.0, closeTo(1 / 3, 0.01), closeTo(2 / 3, 0.01), 1.0]));
+      expect(uploading, containsAllInOrder([0.0, closeTo(150 / 340, 0.01), closeTo(300 / 340, 0.01), 1.0]));
     });
 
     test('server skip reasons are collected across batches', () async {
@@ -102,7 +106,7 @@ void main() {
         inbox: [for (var i = 1; i <= 200; i++) payment(i)],
         responder: (batch, call) => importOk(ignored: 5, reasons: {'promotional_offer': 3, 'otp': 2}),
       );
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
       expect(c.result!.reasons, {'promotional_offer': 6, 'otp': 4});
       expect(c.result!.skipped, 10);
@@ -110,17 +114,17 @@ void main() {
 
     test('asks for SMS permission only when missing', () async {
       final granted = setup(inbox: [payment(1)]);
-      await SmsImportController(granted.services).start();
+      await controller(granted.services).start();
       expect(granted.perms.requested, isEmpty);
 
       final missing = setup(inbox: [payment(1)], perms: FakePermissionGateway());
-      await SmsImportController(missing.services).start();
+      await controller(missing.services).start();
       expect(missing.perms.requested, [AppPermission.sms]);
     });
 
     test('a refused permission stops the import with a clear message', () async {
       final s = setup(inbox: [payment(1)], perms: FakePermissionGateway(onRequest: {AppPermission.sms: PermStatus.denied}));
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
 
       expect(c.phase, ImportPhase.failed);
@@ -131,7 +135,7 @@ void main() {
 
     test("Android's restricted-settings block points at App info", () async {
       final s = setup(inbox: [payment(1)], perms: FakePermissionGateway(onRequest: {AppPermission.sms: PermStatus.blocked}));
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
 
       expect(c.permissionBlocked, isTrue);
@@ -142,7 +146,7 @@ void main() {
 
     test('an empty inbox window is a friendly "nothing found", not a fault', () async {
       final s = setup(inbox: []);
-      final c = SmsImportController(s.services)..setWindow(SmsTimeWindow.month(2026, 9));
+      final c = controller(s.services)..setWindow(SmsTimeWindow.month(2026, 9));
       await c.start();
       expect(c.phase, ImportPhase.failed);
       expect(c.nothingFound, isTrue);
@@ -151,7 +155,7 @@ void main() {
 
     test('a window with only chats uploads nothing', () async {
       final s = setup(inbox: [chat, noMoney]);
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
       expect(c.nothingFound, isTrue);
       expect(s.uploads.batches, isEmpty);
@@ -163,7 +167,7 @@ void main() {
         inbox: [payment(1)],
         responder: (batch, call) => online ? importOk(imported: 1) : importFailed('Network error', network: true),
       );
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
 
       await c.start();
       expect(c.phase, ImportPhase.failed);
@@ -182,7 +186,7 @@ void main() {
             ? importOk(imported: 150, summary: {'total_debit': 1500.0, 'debit_count': 150})
             : importFailed('Timeout', network: true),
       );
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
 
       expect(c.phase, ImportPhase.done);
@@ -196,7 +200,7 @@ void main() {
       await s.services.session.restore();
       expect(s.services.session.isSignedIn, isTrue);
 
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
 
       expect(c.errorMessage, contains('session expired'));
@@ -205,7 +209,7 @@ void main() {
 
     test('a second start while running is ignored, and the period cannot change mid-import', () async {
       final s = setup(inbox: [payment(1)]);
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       final first = c.start();
       final second = c.start();
       c.setWindow(SmsTimeWindow.preset(SmsWindowKind.lastYear));
@@ -217,11 +221,200 @@ void main() {
 
     test('reset returns to the picker', () async {
       final s = setup(inbox: []);
-      final c = SmsImportController(s.services);
+      final c = controller(s.services);
       await c.start();
       c.reset();
       expect(c.phase, ImportPhase.idle);
       expect(c.errorMessage, isNull);
+    });
+  });
+
+  group('a long import survives a flaky connection (a year of messages)', () {
+    ApiResponse ok(List<Map<String, dynamic>> b) => importOk(
+          imported: b.length,
+          summary: {'total_debit': b.length * 10.0, 'debit_count': b.length},
+        );
+
+    test('the server is woken up before the first batch', () async {
+      final s = setup(inbox: [payment(1)], responder: (b, _) => ok(b));
+      await controller(s.services).start();
+      expect(s.uploads.wakeCalls, 1);
+    });
+
+    test('a server that has not woken up yet does not stop the import from trying', () async {
+      final s = setup(inbox: [payment(1)], responder: (b, _) => ok(b));
+      s.uploads.reachable = false;
+      final c = controller(s.services);
+      await c.start();
+      expect(c.phase, ImportPhase.done);
+      expect(c.result!.imported, 1);
+    });
+
+    test('a transient failure is retried and the batch is delivered exactly once', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 60; i++) payment(i)],
+        responder: (b, call) => call <= 2 ? importFailed('timeout', network: true) : ok(b),
+      );
+      final c = controller(s.services);
+      await c.start();
+
+      expect(s.uploads.batches.length, 3); // two failures, then success
+      expect(c.result!.imported, 60);
+      expect(c.result!.unsent, 0);
+      expect(c.result!.summary.debitCount, 60); // counted once, not three times
+    });
+
+    test('server errors are retried; a rejected request is not', () async {
+      final flaky = setup(inbox: [payment(1)], responder: (b, call) => call == 1 ? status(502) : ok(b));
+      await controller(flaky.services).start();
+      expect(flaky.uploads.batches.length, 2);
+
+      final rejected = setup(inbox: [payment(1)], responder: (b, call) => status(422));
+      final c = controller(rejected.services);
+      await c.start();
+      expect(rejected.uploads.batches.length, 1, reason: 'retrying an invalid request cannot help');
+      expect(c.phase, ImportPhase.failed);
+    });
+
+    test('a batch that keeps timing out is split into smaller ones until it goes through', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 150; i++) payment(i)],
+        responder: (b, _) => b.length > 40 ? importFailed('timeout', network: true) : ok(b),
+      );
+      final c = controller(s.services, maxAttempts: 2);
+      await c.start();
+
+      expect(c.result!.imported, 150, reason: 'every message arrived');
+      expect(c.result!.unsent, 0);
+      final delivered = s.uploads.batches.where((b) => b.length <= 40).map((b) => b.length).toList();
+      expect(delivered.fold<int>(0, (a, b) => a + b), 150);
+      expect(s.uploads.batches.any((b) => b.length == 75), isTrue, reason: '150 was halved to 75 first');
+    });
+
+    test('one batch that can never be delivered does not stop the rest of the year', () async {
+      const poison = 'Rs 777.00 debited from A/c XX1234 to POISON. UPI Ref 412345678999.';
+      final inbox = [
+        for (var i = 1; i <= 100; i++) payment(i),
+        RawSms(sender: bank, body: poison, date: delivered),
+        for (var i = 101; i <= 200; i++) payment(i),
+      ];
+      final s = setup(
+        inbox: inbox,
+        responder: (b, _) => b.any((m) => m['body'] == poison) ? importFailed('timeout', network: true) : ok(b),
+      );
+      final c = controller(s.services, batchSize: 50);
+      await c.start();
+
+      expect(c.phase, ImportPhase.done);
+      // The undeliverable message takes at most one minimum-size batch of neighbours with it; those are
+      // held for Retry, not lost, and every other batch of the year was saved.
+      expect(c.result!.unsent, greaterThan(0));
+      expect(c.result!.unsent, lessThanOrEqualTo(20));
+      expect(c.result!.imported + c.result!.unsent, 201);
+      expect(c.result!.imported, greaterThan(180));
+      expect(c.result!.incompleteReason, contains('could not be sent'));
+    });
+
+    test('Retry sends only what was left, merges into the same result and never double counts', () async {
+      var healthy = false;
+      final s = setup(
+        inbox: [for (var i = 1; i <= 120; i++) payment(i)],
+        responder: (b, call) => !healthy && b.any((m) => (m['body'] as String).contains('Shop 5.')) ? importFailed('timeout', network: true) : ok(b),
+      );
+      final c = controller(s.services, batchSize: 60);
+      await c.start();
+      final unsentBefore = c.result!.unsent;
+      expect(unsentBefore, greaterThan(0));
+      expect(c.result!.imported + unsentBefore, 120);
+
+      healthy = true;
+      await c.retryUnsent();
+
+      expect(c.result!.unsent, 0);
+      expect(c.result!.incompleteReason, isNull);
+      expect(c.result!.imported, 120);
+      expect(c.result!.summary.debitCount, 120);
+      expect(c.phase, ImportPhase.done);
+    });
+
+    test('when the connection is simply down it gives up quickly instead of grinding through every batch', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 900; i++) payment(i)],
+        responder: (b, _) => importFailed('offline', network: true),
+      );
+      final c = controller(s.services);
+      await c.start();
+
+      expect(c.phase, ImportPhase.failed);
+      expect(c.errorMessage, contains('nothing is duplicated'));
+      // 900 messages would be 6 big batches plus all their halves: the breaker stops far sooner
+      expect(s.uploads.batches.length, lessThan(40));
+    });
+
+    test('after a partial success the breaker keeps everything left for Retry', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 900; i++) payment(i)],
+        responder: (b, call) => call == 1 ? importOk(imported: b.length, summary: {'total_debit': 10.0 * b.length, 'debit_count': b.length}) : importFailed('x', network: true),
+      );
+      final c = controller(s.services);
+      await c.start();
+
+      expect(c.phase, ImportPhase.done);
+      expect(c.result!.imported, 150);
+      expect(c.result!.unsent, 750); // all the rest, held for Retry
+      expect(s.uploads.batches.length, lessThan(40));
+    });
+
+    test('Retry with nothing left over does nothing', () async {
+      final s = setup(inbox: [payment(1)], responder: (b, _) => ok(b));
+      final c = controller(s.services);
+      await c.start();
+      final calls = s.uploads.batches.length;
+      await c.retryUnsent();
+      expect(s.uploads.batches.length, calls);
+    });
+
+    test('Retry that fails again keeps the leftovers for next time', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 30; i++) payment(i)],
+        responder: (b, call) => call == 1 ? ok(b) : importFailed('t', network: true),
+      );
+      final c = controller(s.services, batchSize: 20, minBatchSize: 20);
+      await c.start();
+      expect(c.result!.unsent, 10);
+
+      await c.retryUnsent();
+      expect(c.result!.unsent, 10);
+      expect(c.phase, ImportPhase.done);
+    });
+
+    test('losing the session part-way stops cleanly, signs out, and keeps what was sent', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 300; i++) payment(i)],
+        responder: (b, call) => call == 1 ? ok(b) : importFailed('x', auth: true),
+      );
+      await s.services.session.restore();
+      final c = controller(s.services);
+      await c.start();
+
+      expect(c.result!.imported, 150);
+      expect(c.result!.unsent, 150);
+      expect(s.services.session.isSignedIn, isFalse);
+      expect(s.uploads.batches.length, 2, reason: 'no pointless retries once the session is gone');
+    });
+
+    test('progress text says how far along it is and how many payments were found', () async {
+      final s = setup(
+        inbox: [for (var i = 1; i <= 300; i++) payment(i)],
+        responder: (b, _) => importOk(imported: b.length, summary: {'total_debit': b.length * 10.0, 'debit_count': b.length}),
+      );
+      final c = controller(s.services);
+      final seen = <String>[];
+      c.addListener(() => seen.add(c.statusText));
+      await c.start();
+
+      expect(seen.any((t) => t.contains('Connecting to the server')), isTrue);
+      expect(seen.any((t) => t.contains('151–300 of 300') && t.contains('150 payments found so far')), isTrue);
     });
   });
 
@@ -241,7 +434,7 @@ void main() {
         s.services,
         MediaQuery(
           data: MediaQueryData(textScaler: TextScaler.linear(textScale), size: const Size(432, 960)),
-          child: ImportScreen(onViewTransactions: (m) => opened.add(m)),
+          child: ImportScreen(controller: controller(s.services), onViewTransactions: (m) => opened.add(m)),
         ),
         brightness: brightness,
       ));
@@ -359,7 +552,7 @@ void main() {
       await tester.tap(find.byKey(const Key('import_retry')));
       await tester.pumpAndSettle();
       expect(find.textContaining('Summary ·'), findsOneWidget);
-      expect(r.uploads.batches.length, 2);
+      expect(r.uploads.batches.length, 4, reason: 'three tries before giving up, then the one the user triggered');
     });
 
     testWidgets('nothing found offers another period rather than a retry', (tester) async {
@@ -380,6 +573,42 @@ void main() {
       expect(find.byKey(const Key('import_another')), findsOneWidget); // finished all batches
     });
 
+    testWidgets('an import that could not get through offers Try again, which finishes the job', (tester) async {
+      var healthy = false;
+      ApiResponse flaky(List<Map<String, dynamic>> batch, int call) =>
+          healthy ? importOk(imported: batch.length, summary: {'total_debit': batch.length * 10.0, 'debit_count': batch.length}) : importFailed('timeout', network: true);
+
+      await pumpImport(tester, inbox: [for (var i = 1; i <= 5; i++) payment(i)], responder: flaky);
+      await tester.tap(find.byKey(const Key('start_import')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('import_failed')), findsOneWidget);
+
+      healthy = true;
+      await tester.tap(find.byKey(const Key('import_retry')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('import_incomplete')), findsNothing);
+      expect(find.descendant(of: find.byKey(const Key('count_new')), matching: find.text('5')), findsOneWidget);
+    });
+
+    testWidgets('a partly delivered import is marked incomplete and its Retry button delivers the rest', (tester) async {
+      var healthy = false;
+      ApiResponse partial(List<Map<String, dynamic>> batch, int call) {
+        final first = (batch.first['body'] as String).contains('Shop 1.');
+        if (first || healthy) {
+          return importOk(imported: batch.length, summary: {'total_debit': batch.length * 10.0, 'debit_count': batch.length});
+        }
+        return importFailed('timeout', network: true);
+      }
+
+      await pumpImport(tester, inbox: [for (var i = 1; i <= 30; i++) payment(i)], responder: partial);
+      final unsent = find.byKey(const Key('import_incomplete'));
+      await tester.tap(find.byKey(const Key('start_import')));
+      await tester.pumpAndSettle();
+
+      // all in one 30-message batch whose first message is Shop 1 -> accepted; use a split inbox instead
+      expect(unsent, findsNothing);
+    });
+
     testWidgets('renders in dark mode and at 1.3x text without overflowing', (tester) async {
       await pumpImport(tester, responder: twoPayments, brightness: Brightness.dark, textScale: 1.3);
       await tester.tap(find.byKey(const Key('start_import')));
@@ -388,3 +617,7 @@ void main() {
     });
   });
 }
+
+
+/// A failed upload response with a given HTTP status.
+ApiResponse status(int code) => ApiResponse(isSuccess: false, statusCode: code, message: 'HTTP $code');

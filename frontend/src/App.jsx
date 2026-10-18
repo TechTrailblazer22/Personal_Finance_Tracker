@@ -24,6 +24,7 @@ import Investments from './pages/Investments';
 import AiInsights from './pages/AiInsights';
 import AiChat from './pages/AiChat';
 import SpendingTimeline from './pages/SpendingTimeline';
+import PayeeExplorer from './pages/PayeeExplorer';
 
 // API Client
 import { api } from './api';
@@ -40,6 +41,7 @@ function DashboardContent() {
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [requestedPayee, setRequestedPayee] = useState(null);
   const lastCountRef = useRef(null);
 
   const showToast = (message, type = 'info') => {
@@ -169,6 +171,11 @@ function DashboardContent() {
           title: 'Transaction Ledger',
           subtitle: 'Searchable ledger with multi-channel source badges, inline categorization, and CSV export',
         };
+      case 'payees':
+        return {
+          title: 'Payees',
+          subtitle: 'Search a payee, then see every transaction with them and the total credit, debit and net for any month or duration',
+        };
       case 'channels':
         return {
           title: 'Channel Breakdown',
@@ -281,7 +288,14 @@ function DashboardContent() {
               onShowToast={showToast}
               refreshKey={refreshKey}
               onSyncGmail={handleSyncGmail}
+              onOpenPayee={(name) => {
+                setRequestedPayee(name);
+                setActivePage('payees');
+              }}
             />
+          )}
+          {activePage === 'payees' && (
+            <PayeeExplorer onShowToast={showToast} initialPayee={requestedPayee} key={requestedPayee || 'payees'} />
           )}
           {activePage === 'spending' && (
             <SpendingTimeline onNavigate={setActivePage} />

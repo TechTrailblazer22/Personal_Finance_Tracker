@@ -136,10 +136,33 @@ class ApiClient {
     }
   }
 
+  /// Wait for the server to answer, up to [max].
+  ///
+  /// Free hosting puts an idle server to sleep and takes 30-60 seconds to wake it. Doing this before an
+  /// import means the first batch is not lost to the wake-up. Returns whether the server answered.
+  Future<bool> waitUntilReachable({
+    Duration max = const Duration(seconds: 75),
+    Duration pollEvery = const Duration(seconds: 3),
+  }) async {
+    final deadline = DateTime.now().add(max);
+    final serverUrl = await _storageService.getServerUrl();
+    while (true) {
+      try {
+        final response = await _client.get(Uri.parse('$serverUrl/api/health')).timeout(const Duration(seconds: 10));
+        if (response.statusCode == 200) return true;
+      } catch (_) {
+        // not up yet: keep waiting
+      }
+      if (DateTime.now().add(pollEvery).isAfter(deadline)) return false;
+      await Future<void>.delayed(pollEvery);
+    }
+  }
+
   /// Send historical SMS messages in bulk to POST /sms/bulk
   Future<ApiResponse> bulkImportSms(
     List<Map<String, dynamic>> messages, {
     String? userId,
+    Duration timeout = const Duration(seconds: 90),
   }) async {
     try {
       final serverUrl = await _storageService.getServerUrl();
@@ -150,6 +173,7 @@ class ApiClient {
           isSuccess: false,
           statusCode: 401,
           message: 'Not signed in',
+          isAuthError: true,
         );
       }
 
@@ -166,7 +190,7 @@ class ApiClient {
 
       final response = await _client
           .post(uri, headers: headers, body: body)
-          .timeout(const Duration(seconds: 45));
+          .timeout(timeout);
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body) as Map<String, dynamic>;

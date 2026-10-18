@@ -119,6 +119,9 @@ class TransactionsController extends ChangeNotifier {
 
   void _apply(TxnQuery next) {
     if (next.month == query.month &&
+        next.payee == query.payee &&
+        next.startDate == query.startDate &&
+        next.endDate == query.endDate &&
         next.q == query.q &&
         next.type == query.type &&
         next.category == query.category &&
@@ -129,11 +132,27 @@ class TransactionsController extends ChangeNotifier {
     refresh();
   }
 
-  void setMonth(String month) => _apply(query.copyWith(month: month));
+  /// Choosing a month replaces any custom duration (the two never combine in the UI).
+  void setMonth(String month) => _apply(query.copyWith(month: month, startDate: '', endDate: ''));
+
+  /// A custom inclusive duration (YYYY-MM-DD, either end may be empty); replaces the month.
+  void setRange({String start = '', String end = ''}) => _apply(query.copyWith(month: 'All', startDate: start, endDate: end));
+
+  void setPayee(String payee) => _apply(query.copyWith(payee: payee.trim()));
+
+  /// Set payee + period together, so the list is requested once instead of once per field.
+  void setView({String payee = '', String month = 'All', String start = '', String end = ''}) =>
+      _apply(query.copyWith(payee: payee.trim(), month: month, startDate: start, endDate: end));
   void setSearch(String text) => _apply(query.copyWith(q: text.trim()));
   void setType(String type) => _apply(query.copyWith(type: type));
   void setCategory(String category) => _apply(query.copyWith(category: category));
-  void clearFilters() => _apply(TxnQuery(month: query.month, limit: pageSize));
+  void clearFilters() => _apply(TxnQuery(
+        month: query.month,
+        payee: query.payee,
+        startDate: query.startDate,
+        endDate: query.endDate,
+        limit: pageSize,
+      ));
 
   // ---- actions ---------------------------------------------------------------------------
 

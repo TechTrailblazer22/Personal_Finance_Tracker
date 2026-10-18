@@ -19,6 +19,7 @@ import {
   User,
   CalendarRange,
   PlusCircle,
+  Users,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
 
@@ -36,6 +37,7 @@ export default function Sidebar({
   const financeNavItems = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
     { id: 'transactions', label: 'Transactions', icon: Receipt, badge: stats?.transactions },
+    { id: 'payees', label: 'Payees', icon: Users },
     { id: 'spending', label: 'Spending Timeline', icon: CalendarRange, highlight: true },
     { id: 'channels', label: 'Channel Breakdown', icon: Layers },
     { id: 'subscriptions', label: 'Subscriptions', icon: Repeat },

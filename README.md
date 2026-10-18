@@ -43,7 +43,8 @@ The app is a full client of the same backend as the website: **everything can be
 |---|---|
 | **Home** | Is everything working? This month's credit / debit / net, upcoming bills, recent payments |
 | **Transactions** | Browse by month with credit / debit / net, search, filter, change category, "Not a transaction", add a cash entry |
-| **Import** | Import SMS history for a week, month, year, a specific month or a custom range; see its totals |
+| **Import** | Import SMS history for a week, month, year, a specific month or a custom range; see its totals. Large imports are sent in retried, self-shrinking batches and anything undeliverable is kept for a one-tap Retry |
+| **Payees** (search icon on Transactions, also in the website sidebar) | Type a payee, pick it from the dropdown, see every transaction with them and the total credit / debit / net for all time, a month or a custom duration |
 | **More** | Account, permissions, bills, subscriptions, payment apps, activity, clear imports, Advanced |
 
 ### Signing in

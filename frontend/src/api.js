@@ -155,12 +155,24 @@ export const api = {
     if (params.source && params.source !== 'All') searchParams.set('source', params.source);
     if (params.month && params.month !== 'All') searchParams.set('month', params.month);
     if (params.week && params.week !== 'All') searchParams.set('week', params.week);
+    if (params.payee) searchParams.set('payee', params.payee);
+    if (params.start_date) searchParams.set('start_date', params.start_date);
+    if (params.end_date) searchParams.set('end_date', params.end_date);
     if (params.limit) searchParams.set('limit', params.limit);
     if (params.offset) searchParams.set('offset', params.offset);
 
     const queryStr = searchParams.toString();
     const url = queryStr ? `${BASE_URL}/transactions?${queryStr}` : `${BASE_URL}/transactions`;
     const res = await authFetch(url);
+    return handleResponse(res);
+  },
+
+  // Payee search for the dropdown: distinct names with counts and totals
+  async getPayees({ q = '', limit = 15 } = {}) {
+    const searchParams = new URLSearchParams();
+    if (q) searchParams.set('q', q);
+    searchParams.set('limit', limit);
+    const res = await authFetch(`${BASE_URL}/payees?${searchParams.toString()}`);
     return handleResponse(res);
   },
 

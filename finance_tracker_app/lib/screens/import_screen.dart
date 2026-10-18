@@ -204,7 +204,7 @@ class _ImportScreenState extends State<ImportScreen> {
               child: LinearProgressIndicator(value: c.progress, minHeight: 8, borderRadius: BorderRadius.circular(8)),
             ),
             const SizedBox(height: 12),
-            Semantics(liveRegion: true, child: Text(c.statusText)),
+            Semantics(liveRegion: true, child: Text(c.statusText, key: const Key('import_status'))),
             const SizedBox(height: 4),
             Text(
               'Keep the app open. Nothing is duplicated if you have to start again.',
@@ -259,11 +259,18 @@ class _ImportScreenState extends State<ImportScreen> {
 
     return [
       if (r.incompleteReason != null) ...[
-        InfoBanner(key: const Key('import_incomplete'), message: '${r.incompleteReason}', tone: Tone.warn, icon: Icons.warning_amber_outlined),
+        InfoBanner(
+          key: const Key('import_incomplete'),
+          message: '${r.incompleteReason}',
+          tone: Tone.warn,
+          icon: Icons.warning_amber_outlined,
+          actionLabel: 'Retry',
+          onAction: c.retryUnsent,
+        ),
         const SizedBox(height: 12),
       ],
       SectionCard(
-        title: 'Summary · ${r.windowLabel}',
+        title: 'Summary · ${r.windowLabel}${r.unsent > 0 ? ' (incomplete)' : ''}',
         child: r.summary.count == 0
             ? Text(
                 'No payments found in this period.',

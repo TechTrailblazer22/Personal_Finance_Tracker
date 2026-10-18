@@ -18,7 +18,9 @@ function recentMonthOptions(count = 24) {
   });
 }
 
-export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
+const PAGE_SIZE = 100;
+
+export default function Transactions({ onShowToast, refreshKey, onSyncGmail, onOpenPayee }) {
   const [transactions, setTransactions] = useState([]);
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -31,6 +33,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
   const [monthFilter, setMonthFilter] = useState('All');
   const [periodSummary, setPeriodSummary] = useState(null);
   const [totalCount, setTotalCount] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
   const monthOptions = React.useMemo(() => recentMonthOptions(), []);
   // Only the newest request may update the screen (slow old responses must not overwrite newer ones)
   const requestGate = React.useRef(createLatestGate());
@@ -53,7 +56,7 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
         category: categoryFilter,
         source: sourceFilter,
         month: monthFilter,
-        limit: 200,
+        limit: PAGE_SIZE,
       });
       if (!requestGate.current.isLatest(requestId)) return; // a newer filter/refresh superseded this response
       setTransactions(data.items || []);
@@ -69,6 +72,32 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
       }
     } finally {
       if (requestGate.current.isLatest(requestId)) setLoading(false);
+    }
+  };
+
+  // Appends the next page. Filters are the same as the first page, so rows never repeat or skip.
+  const loadMore = async () => {
+    if (loadingMore || transactions.length >= totalCount) return;
+    const requestId = requestGate.current.begin();
+    setLoadingMore(true);
+    try {
+      const data = await api.getTransactions({
+        q: searchQuery,
+        type: typeFilter,
+        category: categoryFilter,
+        source: sourceFilter,
+        month: monthFilter,
+        limit: PAGE_SIZE,
+        offset: transactions.length,
+      });
+      if (!requestGate.current.isLatest(requestId)) return;
+      setTransactions((prev) => [...prev, ...(data.items || [])]);
+      setPeriodSummary(data.period_summary || null);
+      setTotalCount(data.total ?? totalCount);
+    } catch (err) {
+      if (requestGate.current.isLatest(requestId)) onShowToast?.(`Error loading more: ${err.message}`, 'error');
+    } finally {
+      if (requestGate.current.isLatest(requestId)) setLoadingMore(false);
     }
   };
 
@@ -355,7 +384,18 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
                             )}
                           </td>
                           <td>
-                            <div style={{ fontWeight: 600, color: '#f8fafc' }}>{t.merchant}</div>
+                            {onOpenPayee ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPayee(t.merchant)}
+                                title={`See everything with ${t.merchant}`}
+                                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontWeight: 600, color: '#f8fafc', textAlign: 'left', textDecoration: 'underline dotted', textUnderlineOffset: '3px' }}
+                              >
+                                {t.merchant}
+                              </button>
+                            ) : (
+                              <div style={{ fontWeight: 600, color: '#f8fafc' }}>{t.merchant}</div>
+                            )}
                             {t.confidence === 'low' && (
                               <span style={{ fontSize: '0.68rem', color: '#fbbf24' }}>AI Inferred</span>
                             )}
@@ -409,6 +449,18 @@ export default function Transactions({ onShowToast, refreshKey, onSyncGmail }) {
           </div>
         )}
       </div>
+
+      {/* Every row is reachable: the list loads a page at a time */}
+      {!loading && transactions.length > 0 && (
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '14px', padding: '16px', color: '#94a3b8', fontSize: '0.82rem' }}>
+          <span>Showing <b>{transactions.length}</b> of <b>{totalCount}</b></span>
+          {transactions.length < totalCount && (
+            <button className="btn btn-secondary" onClick={loadMore} disabled={loadingMore}>
+              {loadingMore ? 'Loading…' : `Load ${Math.min(PAGE_SIZE, totalCount - transactions.length)} more`}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Bank Statement Upload Modal (Phase 4) */}
       <StatementUploadModal

@@ -93,6 +93,14 @@ class TxnQuery {
   final String type;
   final String source;
   final String month; // YYYY-MM or 'All'
+
+  /// Exact payee name (case-insensitive on the server); '' means any payee.
+  final String payee;
+
+  /// Custom duration, inclusive, as YYYY-MM-DD; '' means open-ended.
+  final String startDate;
+  final String endDate;
+
   final int limit;
   final int offset;
 
@@ -102,22 +110,41 @@ class TxnQuery {
     this.type = 'All',
     this.source = 'All',
     this.month = 'All',
+    this.payee = '',
+    this.startDate = '',
+    this.endDate = '',
     this.limit = 50,
     this.offset = 0,
   });
 
-  TxnQuery copyWith({String? q, String? category, String? type, String? source, String? month, int? limit, int? offset}) =>
+  TxnQuery copyWith({
+    String? q,
+    String? category,
+    String? type,
+    String? source,
+    String? month,
+    String? payee,
+    String? startDate,
+    String? endDate,
+    int? limit,
+    int? offset,
+  }) =>
       TxnQuery(
         q: q ?? this.q,
         category: category ?? this.category,
         type: type ?? this.type,
         source: source ?? this.source,
         month: month ?? this.month,
+        payee: payee ?? this.payee,
+        startDate: startDate ?? this.startDate,
+        endDate: endDate ?? this.endDate,
         limit: limit ?? this.limit,
         offset: offset ?? this.offset,
       );
 
   bool get hasFilters => q.isNotEmpty || category != 'All' || type != 'All' || source != 'All';
+
+  bool get hasRange => startDate.isNotEmpty || endDate.isNotEmpty;
 
   Map<String, String> toParams() => {
         if (q.trim().isNotEmpty) 'q': q.trim(),
@@ -125,9 +152,54 @@ class TxnQuery {
         if (type != 'All') 'type': type,
         if (source != 'All') 'source': source,
         if (month != 'All') 'month': month,
+        if (payee.trim().isNotEmpty) 'payee': payee.trim(),
+        if (startDate.isNotEmpty) 'start_date': startDate,
+        if (endDate.isNotEmpty) 'end_date': endDate,
         'limit': '$limit',
         'offset': '$offset',
       };
+}
+
+/// One entry in the payee search dropdown.
+class PayeeSuggestion {
+  final String name;
+  final int count;
+  final double totalDebit;
+  final double totalCredit;
+  final String lastDate;
+
+  const PayeeSuggestion({
+    required this.name,
+    required this.count,
+    required this.totalDebit,
+    required this.totalCredit,
+    required this.lastDate,
+  });
+
+  factory PayeeSuggestion.fromJson(Map<String, dynamic> j) => PayeeSuggestion(
+        name: (j['name'] ?? '').toString(),
+        count: (j['count'] as num?)?.toInt() ?? 0,
+        totalDebit: (j['total_debit'] as num?)?.toDouble() ?? 0,
+        totalCredit: (j['total_credit'] as num?)?.toDouble() ?? 0,
+        lastDate: (j['last_date'] ?? '').toString(),
+      );
+}
+
+class PayeeSearchResult {
+  final List<PayeeSuggestion> items;
+
+  /// How many payees matched in all (more than [items] when the list was capped).
+  final int total;
+
+  const PayeeSearchResult({required this.items, required this.total});
+
+  factory PayeeSearchResult.fromJson(Map<String, dynamic> j) => PayeeSearchResult(
+        items: ((j['items'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((e) => PayeeSuggestion.fromJson(Map<String, dynamic>.from(e)))
+            .toList(),
+        total: (j['total'] as num?)?.toInt() ?? 0,
+      );
 }
 
 class TransactionPage {

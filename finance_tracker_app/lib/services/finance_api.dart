@@ -30,6 +30,9 @@ abstract class FinanceApi {
   Future<AuthResult> register(String name, String email, String password);
 
   Future<TransactionPage> transactions(TxnQuery query);
+
+  /// Payees matching [q] (any part of the name), best matches first; empty [q] gives the busiest payees.
+  Future<PayeeSearchResult> payees(String q, {int limit = 12});
   Future<void> updateCategory(int id, String category);
 
   /// Deletes the row and blocks look-alike SMS from being imported again.
@@ -163,6 +166,11 @@ class HttpFinanceApi implements FinanceApi {
   @override
   Future<TransactionPage> transactions(TxnQuery query) async =>
       TransactionPage.fromJson(_map(await _send('GET', '/transactions', query: query.toParams())));
+
+  @override
+  Future<PayeeSearchResult> payees(String q, {int limit = 12}) async => PayeeSearchResult.fromJson(
+        _map(await _send('GET', '/payees', query: {if (q.trim().isNotEmpty) 'q': q.trim(), 'limit': '$limit'})),
+      );
 
   @override
   Future<void> updateCategory(int id, String category) async {

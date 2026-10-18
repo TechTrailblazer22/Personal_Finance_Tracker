@@ -9,6 +9,7 @@ import '../services/app_services.dart';
 import '../ui/format.dart';
 import '../ui/txn_tile.dart';
 import '../ui/widgets.dart';
+import 'payee_screen.dart';
 
 /// Browse, search and fix transactions, one month at a time, with the month's credit / debit / net on top.
 class TransactionsScreen extends StatefulWidget {
@@ -89,6 +90,9 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
   // ---- sheets ----------------------------------------------------------------------------
 
+  void _openPayee(String? name) =>
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PayeeScreen(initialPayee: name)));
+
   Future<void> _openFilters() async {
     final c = _controller!;
     await showModalBottomSheet<void>(
@@ -111,6 +115,10 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           Navigator.of(ctx).pop();
           final problem = await _controller!.changeCategory(item, category);
           _toast(problem ?? 'Category changed to $category');
+        },
+        onSeePayee: () {
+          Navigator.of(ctx).pop();
+          _openPayee(item.merchant);
         },
         onNotATransaction: () async {
           Navigator.of(ctx).pop();
@@ -163,7 +171,17 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final monthText = c.query.month == 'All' ? 'All time' : monthLabel(c.query.month);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Transactions')),
+      appBar: AppBar(
+        title: const Text('Transactions'),
+        actions: [
+          IconButton(
+            key: const Key('open_payees'),
+            tooltip: 'Search by payee',
+            icon: const Icon(Icons.person_search_outlined),
+            onPressed: () => _openPayee(null),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         key: const Key('add_transaction'),
         onPressed: _addManual,
@@ -404,12 +422,14 @@ class _DetailsSheet extends StatelessWidget {
     required this.categories,
     required this.onCategory,
     required this.onNotATransaction,
+    required this.onSeePayee,
   });
 
   final TxnItem item;
   final List<String> categories;
   final void Function(String category) onCategory;
   final VoidCallback onNotATransaction;
+  final VoidCallback onSeePayee;
 
   @override
   Widget build(BuildContext context) {
@@ -458,6 +478,13 @@ class _DetailsSheet extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 20),
+            FilledButton.tonalIcon(
+              key: const Key('see_payee'),
+              onPressed: onSeePayee,
+              icon: const Icon(Icons.person_search_outlined),
+              label: Text('All transactions with ${item.merchant}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            const SizedBox(height: 8),
             OutlinedButton.icon(
               key: const Key('not_a_transaction'),
               onPressed: onNotATransaction,

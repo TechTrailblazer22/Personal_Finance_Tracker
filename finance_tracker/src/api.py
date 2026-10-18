@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from sqlalchemy import String, cast, delete, func, or_, select, update
+from sqlalchemy import String, case, cast, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -608,6 +608,20 @@ def _txn_to_item(r: Transaction) -> dict[str, Any]:
     }
 
 
+def _merchant_key() -> Any:
+    """Payees are compared ignoring case and surrounding spaces ('SWIGGY ' == 'Swiggy')."""
+    return func.lower(func.trim(Transaction.merchant))
+
+
+def _parse_day(value: Optional[str], name: str) -> Optional[Any]:
+    if not value or not value.strip():
+        return None
+    try:
+        return datetime.strptime(value.strip()[:10], "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"{name} must look like YYYY-MM-DD")
+
+
 def _get_owned_row(session: Session, model: Any, row_id: int, current_user: dict) -> Any:
     """Load a row by id, hiding it (404) unless it belongs to the caller."""
     row = session.get(model, row_id)
@@ -1037,6 +1051,9 @@ def api_get_transactions(
     source: Optional[str] = Query(None, description="Filter by source (email, notification, both, statement, all)"),
     month: Optional[str] = Query(None, description="Filter by month key YYYY-MM"),
     week: Optional[str] = Query(None, description="Filter by week key YYYY-Wxx"),
+    payee: Optional[str] = Query(None, description="Exact payee / merchant name (case-insensitive)"),
+    start_date: Optional[str] = Query(None, description="First day to include, YYYY-MM-DD"),
+    end_date: Optional[str] = Query(None, description="Last day to include, YYYY-MM-DD"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     current_user: dict = Depends(get_current_user),
@@ -1044,6 +1061,19 @@ def api_get_transactions(
 ) -> dict[str, Any]:
     """Query transactions with comprehensive filtering, sorting, and user data isolation."""
     filters: list[Any] = [Transaction.user_id.in_(visible_user_ids(current_user))]
+
+    if payee and payee.strip():
+        filters.append(_merchant_key() == payee.strip().lower())
+
+    first_day = _parse_day(start_date, "start_date")
+    last_day = _parse_day(end_date, "end_date")
+    if first_day and last_day and last_day < first_day:
+        raise HTTPException(status_code=400, detail="end_date must not be before start_date")
+    if first_day:
+        # Stored dates are 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM:SS', which sort correctly as text
+        filters.append(Transaction.date >= first_day.isoformat())
+    if last_day:
+        filters.append(Transaction.date < (last_day + timedelta(days=1)).isoformat())
 
     if q:
         filters.append(or_(
@@ -1102,6 +1132,61 @@ def api_get_transactions(
         "categories": VALID_CATEGORIES,
         "period_summary": totals.as_dict(),
     }
+
+
+@app.get("/api/payees", tags=["Frontend API"])
+def api_search_payees(
+    q: Optional[str] = Query(None, description="Part of a payee name; omit for the most frequent payees"),
+    limit: int = Query(15, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Distinct payees for the search dropdown, with how many transactions and how much each has.
+
+    Names that differ only by case or spacing are one payee. Shown name = its most common spelling.
+    """
+    stmt = (
+        select(
+            Transaction.merchant,
+            func.count(Transaction.id),
+            func.coalesce(func.sum(case((Transaction.type.in_(["debit", "bill"]), Transaction.amount), else_=0.0)), 0.0),
+            func.coalesce(func.sum(case((Transaction.type == "credit", Transaction.amount), else_=0.0)), 0.0),
+            func.max(Transaction.date),
+        )
+        .where(Transaction.user_id.in_(visible_user_ids(current_user)), func.trim(Transaction.merchant) != "")
+        .group_by(Transaction.merchant)
+    )
+    needle = (q or "").strip().lower()
+    if needle:
+        stmt = stmt.where(Transaction.merchant.icontains(needle, autoescape=True))
+
+    groups: dict[str, dict[str, Any]] = {}
+    for merchant, n, debit, credit, last in session.execute(stmt):
+        key = merchant.strip().lower()
+        g = groups.setdefault(key, {"spellings": {}, "count": 0, "debit": 0.0, "credit": 0.0, "last": ""})
+        g["spellings"][merchant.strip()] = g["spellings"].get(merchant.strip(), 0) + int(n)
+        g["count"] += int(n)
+        g["debit"] += float(debit)
+        g["credit"] += float(credit)
+        g["last"] = max(g["last"], (last or "")[:10])
+
+    def sort_key(item: tuple[str, dict[str, Any]]) -> tuple[int, int, str]:
+        key, g = item
+        # Names that START with what was typed come first, then the busiest payees
+        return (0 if needle and key.startswith(needle) else 1, -g["count"], key)
+
+    ranked = sorted(groups.items(), key=sort_key)
+    items = [
+        {
+            "name": max(g["spellings"].items(), key=lambda kv: (kv[1], kv[0]))[0],
+            "count": g["count"],
+            "total_debit": round(g["debit"], 2),
+            "total_credit": round(g["credit"], 2),
+            "last_date": g["last"],
+        }
+        for _, g in ranked[:limit]
+    ]
+    return {"total": len(ranked), "items": items}
 
 
 @app.put("/api/transactions/{txn_id}/category", tags=["Frontend API"])

@@ -117,6 +117,10 @@ class FakeFinanceApi implements FinanceApi {
           if (query.type != 'All' && t.type != query.type) return false;
           if (query.category != 'All' && t.category != query.category) return false;
           if (query.q.isNotEmpty && !t.merchant.toLowerCase().contains(query.q.toLowerCase())) return false;
+          if (query.payee.isNotEmpty && t.merchant.trim().toLowerCase() != query.payee.trim().toLowerCase()) return false;
+          final day = t.date.length >= 10 ? t.date.substring(0, 10) : t.date;
+          if (query.startDate.isNotEmpty && day.compareTo(query.startDate) < 0) return false;
+          if (query.endDate.isNotEmpty && day.compareTo(query.endDate) > 0) return false;
           return true;
         }).toList()
           ..sort((a, b) => b.date.compareTo(a.date));
@@ -135,6 +139,39 @@ class FakeFinanceApi implements FinanceApi {
         }
         final page = matches.skip(query.offset).take(query.limit).toList();
         return TransactionPage(items: page, total: matches.length, categories: categories, summary: summary);
+      });
+
+  final List<String> payeeQueries = [];
+
+  @override
+  Future<PayeeSearchResult> payees(String q, {int limit = 12}) => _run('payees', () {
+        payeeQueries.add(q);
+        final groups = <String, List<TxnItem>>{};
+        for (final t in txns) {
+          final key = t.merchant.trim().toLowerCase();
+          if (key.isEmpty || (q.trim().isNotEmpty && !key.contains(q.trim().toLowerCase()))) continue;
+          groups.putIfAbsent(key, () => []).add(t);
+        }
+        final needle = q.trim().toLowerCase();
+        final ranked = groups.entries.toList()
+          ..sort((a, b) {
+            final aStarts = needle.isNotEmpty && a.key.startsWith(needle) ? 0 : 1;
+            final bStarts = needle.isNotEmpty && b.key.startsWith(needle) ? 0 : 1;
+            if (aStarts != bStarts) return aStarts - bStarts;
+            if (a.value.length != b.value.length) return b.value.length - a.value.length;
+            return a.key.compareTo(b.key);
+          });
+        final items = [
+          for (final e in ranked.take(limit))
+            PayeeSuggestion(
+              name: e.value.first.merchant.trim(),
+              count: e.value.length,
+              totalDebit: e.value.where((t) => t.type == 'debit' || t.type == 'bill').fold(0.0, (s, t) => s + t.amount),
+              totalCredit: e.value.where((t) => t.type == 'credit').fold(0.0, (s, t) => s + t.amount),
+              lastDate: e.value.map((t) => t.date).reduce((a, b) => a.compareTo(b) >= 0 ? a : b),
+            ),
+        ];
+        return PayeeSearchResult(items: items, total: ranked.length);
       });
 
   @override
@@ -215,6 +252,16 @@ class FakeUploads extends ApiClient {
   ApiResponse Function(List<Map<String, dynamic>> batch, int call) responder;
   final List<List<Map<String, dynamic>>> batches = [];
 
+  /// How many times the import asked the server to wake up, and whether it answers.
+  int wakeCalls = 0;
+  bool reachable = true;
+
+  @override
+  Future<bool> waitUntilReachable({Duration max = const Duration(seconds: 75), Duration pollEvery = const Duration(seconds: 3)}) async {
+    wakeCalls++;
+    return reachable;
+  }
+
   /// What "Test connection" answers.
   ConnectionResult connection = ConnectionResult(isSuccess: true, message: 'Connected');
   final List<String> testedUrls = [];
@@ -238,7 +285,7 @@ class FakeUploads extends ApiClient {
   }
 
   @override
-  Future<ApiResponse> bulkImportSms(List<Map<String, dynamic>> messages, {String? userId}) async {
+  Future<ApiResponse> bulkImportSms(List<Map<String, dynamic>> messages, {String? userId, Duration timeout = const Duration(seconds: 90)}) async {
     batches.add(messages);
     return responder(messages, batches.length);
   }
