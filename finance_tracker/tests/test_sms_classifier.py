@@ -235,12 +235,12 @@ class TestJudgeSafety(unittest.TestCase):
         self.assertIn("ANSWER:", prompt)
 
     def test_provider_failure_degrades_to_none(self):
-        judge = SmsJudge(anthropic_key="k", gemini_key="g")
+        judge = SmsJudge(groq_key_override="", anthropic_key="k", gemini_key="g")
         with patch("src.parsers.sms_judge.requests.post", side_effect=RuntimeError("down")):
             self.assertIsNone(judge.judge("Paid Rs 300 to Sunrise Cafe"))
 
     def test_falls_through_to_next_provider(self):
-        judge = SmsJudge(anthropic_key="k", gemini_key="g")
+        judge = SmsJudge(groq_key_override="", anthropic_key="k", gemini_key="g")
         good = '{"verdict":"debit","amount":300,"merchant":"Sunrise Cafe","reason":"x"}'
         with patch.object(judge, "_call_anthropic", side_effect=RuntimeError("quota")), \
                 patch.object(judge, "_call_gemini", return_value=good):

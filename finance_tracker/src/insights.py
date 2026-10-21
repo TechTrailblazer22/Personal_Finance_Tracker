@@ -584,18 +584,11 @@ class InsightsEngine:
                         "Provide a natural, polished summary without preamble."
                     )
                     try:
-                        import requests
-                        resp = requests.post(
-                            f"{llm.base_url}/api/generate",
-                            json={"model": llm.model, "prompt": prompt, "stream": False},
-                            timeout=25,
-                        )
-                        if resp.status_code == 200:
-                            summary_text = resp.json().get("response", "").strip()
-                            if summary_text:
-                                return summary_text
+                        summary_text = (llm.generate(prompt, timeout=25) or "").strip()
+                        if summary_text:
+                            return summary_text
                     except Exception as e:
-                        logger.debug("Ollama weekly summary generation skipped: %s", e)
+                        logger.debug("LLM weekly summary generation skipped: %s", type(e).__name__)
 
             # 2. Template-based Synthesis (Deterministic & Instant)
             parts: list[str] = []

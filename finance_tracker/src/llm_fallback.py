@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from pydantic import ValidationError
 import requests
 
+from src.groq_client import groq_complete, groq_enabled
 from src.models import TransactionRecord
 
 if TYPE_CHECKING:
@@ -28,6 +29,16 @@ logger = logging.getLogger("finance_tracker.llm_fallback")
 
 DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.1")
+
+
+def ollama_headers() -> dict[str, str]:
+    """Auth header for a hosted Ollama (Ollama Cloud, or a server behind a key). A local Ollama needs none.
+
+    Set OLLAMA_API_KEY and point OLLAMA_BASE_URL at the hosted endpoint. Read on every call so a changed
+    key takes effect without a restart.
+    """
+    key = os.getenv("OLLAMA_API_KEY", "").strip()
+    return {"Authorization": f"Bearer {key}"} if key else {}
 
 
 class OllamaFallbackParser:
@@ -50,10 +61,37 @@ class OllamaFallbackParser:
         self.model = model or DEFAULT_OLLAMA_MODEL
         self.timeout_seconds = timeout_seconds
 
+    def generate(self, prompt: str, *, json_mode: bool = False, timeout: Optional[float] = None) -> Optional[str]:
+        """Answer one prompt with the configured model: Groq when GROQ_API_KEY is set, else Ollama.
+
+        Returns the text, or None if the model gave none. Network failures raise requests exceptions,
+        which every caller already handles.
+        """
+        wait = timeout or self.timeout_seconds
+        if groq_enabled():
+            return groq_complete(prompt, json_mode=json_mode, timeout=wait)
+
+        payload: dict[str, Any] = {"model": self.model, "prompt": prompt, "stream": False}
+        if json_mode:
+            payload["format"] = "json"
+            payload["options"] = {"temperature": 0.0}
+        resp = requests.post(f"{self.base_url}/api/generate", json=payload, headers=ollama_headers(), timeout=wait)
+        if resp.status_code != 200:
+            logger.warning("Ollama request failed with HTTP %d", resp.status_code)
+            return None
+        text = (resp.json().get("response") or "").strip()
+        return text or None
+
+    @property
+    def provider_name(self) -> str:
+        return "groq" if groq_enabled() else "ollama"
+
     def is_available(self) -> bool:
-        """Check if local Ollama daemon is reachable."""
+        """Whether a model can be asked: Groq is configured, or the Ollama daemon answers."""
+        if groq_enabled():
+            return True
         try:
-            resp = requests.get(f"{self.base_url}/api/tags", timeout=3.0)
+            resp = requests.get(f"{self.base_url}/api/tags", headers=ollama_headers(), timeout=3.0)
             return resp.status_code == 200
         except Exception:
             return False
@@ -105,30 +143,7 @@ class OllamaFallbackParser:
         )
 
         try:
-            payload = {
-                "model": self.model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {
-                    "temperature": 0.0,
-                },
-            }
-
-            resp = requests.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=self.timeout_seconds,
-            )
-
-            if resp.status_code != 200:
-                logger.warning(
-                    "Ollama request failed with HTTP %d: %s", resp.status_code, resp.text
-                )
-                return None
-
-            data = resp.json()
-            raw_response_text = data.get("response", "").strip()
+            raw_response_text = self.generate(prompt, json_mode=True, timeout=self.timeout_seconds)
             if not raw_response_text:
                 return None
 
@@ -238,30 +253,7 @@ class OllamaFallbackParser:
         )
 
         try:
-            payload = {
-                "model": self.model,
-                "prompt": prompt,
-                "stream": False,
-                "format": "json",
-                "options": {
-                    "temperature": 0.0,
-                },
-            }
-
-            resp = requests.post(
-                f"{self.base_url}/api/generate",
-                json=payload,
-                timeout=self.timeout_seconds,
-            )
-
-            if resp.status_code != 200:
-                logger.warning(
-                    "Ollama request failed with HTTP %d: %s", resp.status_code, resp.text
-                )
-                return None
-
-            data = resp.json()
-            raw_response_text = data.get("response", "").strip()
+            raw_response_text = self.generate(prompt, json_mode=True, timeout=self.timeout_seconds)
             if not raw_response_text:
                 return None
 

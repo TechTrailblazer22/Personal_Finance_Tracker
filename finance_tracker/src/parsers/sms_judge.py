@@ -9,8 +9,8 @@ but fit no known shape reach this module. The judge:
     hallucinated figure can never become a transaction;
   * is optional: with no provider configured, ambiguous messages are simply not imported.
 
-Providers are tried in order: Anthropic (ANTHROPIC_API_KEY), Gemini (GEMINI_API_KEY), then a local
-Ollama daemon. Only the first two send (masked) text off the machine.
+Providers are tried in order: Groq (GROQ_API_KEY), Anthropic (ANTHROPIC_API_KEY), Gemini (GEMINI_API_KEY),
+then Ollama. All but a local Ollama send the (masked) text off the machine.
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ from typing import Any, Optional
 
 import requests
 
+from src.groq_client import groq_complete, groq_key
+from src.llm_fallback import ollama_headers
 from src.parsers.sms_rules import NUM, mask_for_llm
 
 logger = logging.getLogger("finance_tracker.parsers.sms_judge")
@@ -81,9 +83,16 @@ class JudgeVerdict:
     provider: str = ""
 
 
-def build_user_prompt(masked_text: str, sender: str = "") -> str:
+# Groq's free tier allows ~2,000 tokens a minute for this model, so its prompt carries only the examples
+# that teach the hardest distinctions (indexes into FEW_SHOT: plan expiry, recharge receipt, cashback ad,
+# cashback credited, future payment). The full set goes to providers without that limit.
+COMPACT_SHOTS = (0, 1, 2, 3, 6)
+
+
+def build_user_prompt(masked_text: str, sender: str = "", compact: bool = False) -> str:
+    chosen = [FEW_SHOT[i] for i in COMPACT_SHOTS] if compact else FEW_SHOT
     shots = "\n".join(
-        f"SMS: {msg}\nANSWER: {json.dumps(ans)}" for msg, ans in FEW_SHOT
+        f"SMS: {msg}\nANSWER: {json.dumps(ans)}" for msg, ans in chosen
     )
     sender_line = f"Sender: {sender}\n" if sender else ""
     return f"Examples:\n{shots}\n\nNow classify this message.\n{sender_line}SMS: {masked_text}\nANSWER:"
@@ -123,11 +132,13 @@ class SmsJudge:
 
     def __init__(
         self,
+        groq_key_override: Optional[str] = None,
         anthropic_key: Optional[str] = None,
         gemini_key: Optional[str] = None,
         ollama_url: Optional[str] = None,
         ollama_model: Optional[str] = None,
     ) -> None:
+        self.groq_key = groq_key_override if groq_key_override is not None else groq_key()
         self.anthropic_key = anthropic_key if anthropic_key is not None else os.getenv("ANTHROPIC_API_KEY", "")
         self.anthropic_model = os.getenv("SMS_JUDGE_ANTHROPIC_MODEL", "claude-haiku-5-5")
         self.gemini_key = gemini_key if gemini_key is not None else os.getenv("GEMINI_API_KEY", "")
@@ -135,8 +146,26 @@ class SmsJudge:
         self.ollama_url = (ollama_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")).rstrip("/")
         self.ollama_model = ollama_model or os.getenv("OLLAMA_MODEL", "llama3.1")
         self._ollama_down_until = 0.0
+        self._groq_down_until = 0.0
 
     # -- providers -------------------------------------------------------------
+
+    GROQ_RETRY_SECONDS = 30
+
+    def _call_groq(self, masked: str, sender: str) -> Optional[str]:
+        if time.monotonic() < self._groq_down_until:
+            return None
+        try:
+            # Small answer budget: the verdict is one short JSON object, and the limit counts what is requested
+            return groq_complete(
+                build_user_prompt(masked, sender, compact=True),
+                system=SYSTEM_PROMPT, json_mode=True, timeout=20, max_tokens=500, api_key=self.groq_key,
+            )
+        except requests.RequestException as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status in (413, 429) or status is None:  # rate-limited or unreachable: rest briefly, let others answer
+                self._groq_down_until = time.monotonic() + self.GROQ_RETRY_SECONDS
+            raise
 
     def _call_anthropic(self, prompt: str) -> Optional[str]:
         resp = requests.post(
@@ -177,6 +206,7 @@ class SmsJudge:
                 f"{self.ollama_url}/api/generate",
                 json={"model": self.ollama_model, "system": SYSTEM_PROMPT, "prompt": prompt, "stream": False,
                       "format": "json", "options": {"temperature": 0.0}},
+                headers=ollama_headers(),
                 timeout=20,
             )
             resp.raise_for_status()
@@ -189,8 +219,11 @@ class SmsJudge:
 
     def judge(self, text: str, sender: str = "") -> Optional[JudgeVerdict]:
         """Classify one ambiguous SMS, or return None if no provider could answer."""
-        prompt = build_user_prompt(mask_for_llm(text), sender)
+        masked = mask_for_llm(text)
+        prompt = build_user_prompt(masked, sender)
         providers: list[tuple[str, Any]] = []
+        if self.groq_key:
+            providers.append(("groq", lambda _prompt: self._call_groq(masked, sender)))
         if self.anthropic_key:
             providers.append(("anthropic", self._call_anthropic))
         if self.gemini_key:

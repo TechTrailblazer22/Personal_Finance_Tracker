@@ -2388,14 +2388,8 @@ def api_financial_chat(
             "Output ONLY the raw SQL query. No explanations. No markdown backticks. STRICT SELECT only."
         )
         try:
-            import requests
-            resp = requests.post(
-                f"{llm.base_url}/api/generate",
-                json={"model": llm.model, "prompt": prompt, "stream": False},
-                timeout=15,
-            )
-            if resp.status_code == 200:
-                cand = resp.json().get("response", "").strip()
+            cand = (llm.generate(prompt, timeout=20) or "").strip()
+            if cand:
                 cand = re.sub(r"```(?:sql)?", "", cand).replace("```", "").strip()
                 if cand.lower().startswith(("select", "with")):
                     sql_query = cand
