@@ -258,6 +258,83 @@ void main() {
     });
   });
 
+  group('when the server loses its data', () {
+    test('a past month that was synced is uploaded again after the server was recreated', () async {
+      final rig = Rig()..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-09-05'));
+      final c = rig.controller();
+      await c.refresh();
+
+      c.applyFilters(sepSearch);
+      await settle();
+      expect(rig.reader.reads, 1);
+
+      now = now.add(const Duration(hours: 2));
+      c.applyFilters(const SearchFilters()); // something else
+      await settle();
+      c.applyFilters(sepSearch); // September again: it is closed, so normally nothing is read
+      await settle();
+      final readsWithSameServer = rig.reader.reads;
+      expect(rig.api.txns.length, 1);
+
+      // The host lost its database: a new id, and the earlier rows are gone
+      rig.api.serverInstance = 'db-2';
+      rig.api.txns.clear();
+      now = now.add(const Duration(hours: 2));
+      c.applyFilters(const SearchFilters(dateMode: DateMode.last1)); // changes the query so it searches again
+      await settle();
+      c.applyFilters(sepSearch);
+      await settle();
+
+      expect(rig.reader.reads, greaterThan(readsWithSameServer)); // read again, despite being a closed month
+      expect(rig.api.txns.map((t) => t.merchant), ['Shop 1']); // and the data is back
+    });
+
+    test('the first time the server id is seen nothing is thrown away', () async {
+      final rig = Rig()..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-09-05'));
+      final c = rig.controller();
+      await c.refresh();
+      c.applyFilters(sepSearch);
+      await settle();
+      now = now.add(const Duration(hours: 1));
+      c.applyFilters(sepSearch);
+      await settle();
+      expect(rig.reader.reads, 1); // the closed month was not scanned a second time
+    });
+
+    test('an unreachable server does not stop the sync from running', () async {
+      final rig = Rig()..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-09-05'));
+      rig.api.failCalls.add('instanceId');
+      final c = rig.controller();
+      await c.refresh();
+      c.applyFilters(sepSearch);
+      await settle();
+      expect(rig.api.txns.length, 1);
+    });
+  });
+
+  group('a long sync shows results as it goes', () {
+    test('open screens are told about new transactions during the sync, not only at the end', () async {
+      final inbox = [for (var i = 1; i <= 30; i++) payment(i)];
+      final rig = Rig(inbox: inbox);
+      var n = 0;
+      rig.respond = (batch, call) {
+        n++;
+        final id = 1000 + n;
+        rig.api.txns.add(txn(id, 'Shop $n', 10.0 * n, date: '2026-09-05'));
+        now = now.add(const Duration(seconds: 10)); // each batch takes a while
+        return importOk(imported: 1, summary: {'total_credit': 0, 'total_debit': 10.0 * n, 'credit_count': 0, 'debit_count': 1});
+      };
+      rig.services.sync; // create
+      var announcements = 0;
+      rig.services.dataVersion.addListener(() => announcements++);
+
+      final tiny = SmsImportController(rig.services, batchSize: 5, minBatchSize: 5, retryDelay: (_) async {});
+      final sync = TransactionSyncService(rig.services, importer: tiny, ledger: SmsSyncLedger(clock: () => now), clock: () => now);
+      await sync.sync(SmsTimeWindow.preset(SmsWindowKind.allTime));
+      expect(announcements, greaterThan(1)); // several times during the run, plus the end
+    });
+  });
+
   group('clearing the screen and searching again', () {
     test('re-importing what was already imported creates no duplicates and refills the list', () async {
       final rig = Rig()..serverSaves(const TxnItemSpec(50, 'Shop 1', 100, '2026-10-05'));

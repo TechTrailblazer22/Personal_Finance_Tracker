@@ -16,6 +16,16 @@ function Stat({ icon: Icon, label, value, sub, color }) {
   );
 }
 
+/** Says how these totals relate to the Home dashboard, which leaves out own-account transfers and card-bill payments. */
+export function reconcileNote(summary) {
+  const out = summary?.excluded_from_home;
+  if (!out || !out.count) return 'Totals cover every matching transaction. Nothing here is left out of the Home dashboard.';
+  const parts = [out.debit > 0 && `${inr(out.debit)} of the debit`, out.credit > 0 && `${inr(out.credit)} of the credit`].filter(Boolean).join(' and ');
+  const homeDebit = inr((summary.total_debit || 0) - out.debit);
+  const homeCredit = out.credit > 0 ? ` and credit ${inr((summary.total_credit || 0) - out.credit)}` : '';
+  return `${parts} (${out.count} transaction${out.count === 1 ? '' : 's'}) is money moved between your own accounts or a credit-card bill payment. It is counted here but not on Home, which would show debit ${homeDebit}${homeCredit}.`;
+}
+
 /**
  * Total credit, total debit and net for the rows matching the current filters
  * (typically one month). Totals come from the server and cover every match, not only the visible page.
@@ -39,6 +49,9 @@ export default function PeriodSummary({ summary, label }) {
         {summary.total_invested > 0 && (
           <Stat icon={PiggyBank} label="Invested" value={inr(summary.total_invested)} sub={`${count(summary.invested_count)} · not in net`} color="#818cf8" />
         )}
+      </div>
+      <div className="dx-muted" style={{ fontSize: '0.74rem', marginTop: 12 }} data-testid="reconcile-note">
+        {reconcileNote(summary)}
       </div>
     </div>
   );

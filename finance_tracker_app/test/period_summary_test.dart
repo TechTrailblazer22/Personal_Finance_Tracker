@@ -37,4 +37,14 @@ void main() {
       expect((s.credit, s.debit, s.net, s.count), (0.0, 0.0, 0.0, 0));
     }
   });
+
+  test('reads the part of the totals that Home leaves out', () {
+    final p = PeriodSummary.fromJson({
+      'total_credit': 100, 'total_debit': 9000, 'credit_count': 1, 'debit_count': 4,
+      'excluded_from_home': {'debit': 5000, 'credit': 0, 'count': 2},
+    });
+    expect((p.excludedDebit, p.excludedCredit, p.excludedCount), (5000.0, 0.0, 2));
+    expect(PeriodSummary.fromJson({'total_debit': 1}).excludedCount, 0);
+    expect((p + p).excludedDebit, 10000);
+  });
 }

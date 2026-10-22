@@ -573,6 +573,12 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('match_count'))).data, '6 matching transactions');
     });
 
+    testWidgets('the summary says how its totals relate to Home', (tester) async {
+      await pumpScreen(tester);
+      expect(find.byKey(const Key('reconcile_note')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('reconcile_note'))).data, contains('Nothing here is left out'));
+    });
+
     testWidgets('layout: summary box, then the merchant search with Clear to its right, then the list', (tester) async {
       await pumpScreen(tester);
       final summary = tester.getTopLeft(find.byKey(const Key('match_count'))).dy;

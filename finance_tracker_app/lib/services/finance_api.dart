@@ -33,6 +33,11 @@ abstract class FinanceApi {
   /// Every KPI on Home, computed by the server (the website shows the same numbers).
   Future<DashboardData> dashboard();
 
+  /// Identifies the server's database. It changes if the database is recreated (a host that lost its
+  /// disk), which tells the app that what it uploaded earlier is gone and must be sent again.
+  /// Null when the server cannot be asked (offline) or does not report one.
+  Future<String?> instanceId();
+
   Future<TransactionPage> transactions(TxnQuery query);
 
   /// Payees matching [q] (any part of the name), best matches first; empty [q] gives the busiest payees.
@@ -165,6 +170,13 @@ class HttpFinanceApi implements FinanceApi {
   Map<String, dynamic> _map(dynamic json) {
     if (json is Map) return Map<String, dynamic>.from(json);
     throw const ApiException(ApiErrorKind.server, 'Unexpected response from the server.');
+  }
+
+  @override
+  Future<String?> instanceId() async {
+    final json = await _send('GET', '/health', authenticated: false);
+    final id = json is Map ? json['instance_id'] : null;
+    return id is String && id.isNotEmpty ? id : null;
   }
 
   @override

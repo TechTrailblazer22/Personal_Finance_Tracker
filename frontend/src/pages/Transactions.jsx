@@ -485,11 +485,6 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
             summary={cleared ? { total_credit: 0, total_debit: 0, net: 0, credit_count: 0, debit_count: 0, total_invested: 0 } : periodSummary}
             label={cleared ? 'Cleared' : appliedLabel}
           />
-          {periodSummary && !cleared && (
-            <div className="dx-muted" style={{ fontSize: '0.72rem', margin: '-8px 0 16px 4px' }}>
-              Totals cover every matching transaction, including transfers and card payments. The Home dashboard leaves those out.
-            </div>
-          )}
         </div>
       )}
 

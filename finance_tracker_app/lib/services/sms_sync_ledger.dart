@@ -38,6 +38,22 @@ class SmsSyncLedger {
     }
   }
 
+  static const _serverKey = 'finance_tracker_sms_sync_server';
+
+  /// The server's database is not the one these records were made against (it was recreated and has lost
+  /// what we uploaded): forget which windows were synced, so everything is uploaded again.
+  /// Returns true when it had to forget.
+  Future<bool> forgetIfServerChanged(String serverId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final known = prefs.getString(_serverKey);
+    if (known == serverId) return false;
+    await prefs.setString(_serverKey, serverId);
+    // Also when no id was ever recorded: records made by an earlier version cannot be trusted either, and
+    // scanning once more costs nothing (the server skips what it has)
+    await prefs.remove(_prefsKey);
+    return true;
+  }
+
   String _key(String account, SmsTimeWindow w) => '$account|${w.sinceMs}|${w.untilMs}';
 
   /// What still needs scanning for [requested]: the whole window, only its newer part, or null for

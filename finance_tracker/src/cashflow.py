@@ -53,6 +53,16 @@ def own_names(*names: Optional[str]) -> set[str]:
     return {n for n in result if len(n.split()) >= 2}
 
 
+def user_own_names(session, user: dict) -> set[str]:
+    """The names that identify this user themself (from the sign-in token and their saved profile)."""
+    from sqlalchemy import select
+
+    from src.db import User
+
+    db_user = session.scalar(select(User).where(User.auth0_id == user.get("sub", "")))
+    return own_names(user.get("name"), db_user.name if db_user else None)
+
+
 def flow_kind(merchant: Optional[str], category: Optional[str], user_names: Iterable[str] = ()) -> Optional[str]:
     """'transfer', 'card_payment', or None when the row is real spending / income."""
     if (category or "").strip().lower() == TRANSFER_CATEGORY.lower():

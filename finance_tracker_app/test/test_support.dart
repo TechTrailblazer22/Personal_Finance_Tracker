@@ -112,6 +112,12 @@ class FakeFinanceApi implements FinanceApi {
         return AuthResult('jwt-$email', SessionUser(sub: 'local|$email', email: email, name: name.isEmpty ? 'Client' : name));
       });
 
+  /// The server's database id; change it to simulate the server having lost its data.
+  String? serverInstance = 'db-1';
+
+  @override
+  Future<String?> instanceId() => _run('instanceId', () => serverInstance);
+
   /// What the next [dashboard] call returns; the sample below when not set.
   DashboardData? dashboardData;
 

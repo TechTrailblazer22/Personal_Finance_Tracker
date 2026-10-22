@@ -342,3 +342,43 @@ class TestSearchFilters(IsolationTestCase):
 
     def test_negative_amounts_are_rejected(self):
         self.assertEqual(self.client.get("/api/transactions?min_amount=-1", headers=self.h).status_code, 422)
+
+
+class TestReconciliationWithTheTransactionList(DashboardCase):
+    def test_the_list_says_how_much_of_its_total_home_leaves_out(self):
+        r = self.client.get("/api/transactions?month=2026-10&limit=5", headers=self.h).json()["period_summary"]
+        out = r["excluded_from_home"]
+        # paying myself 5,000 + CRED 8,000 + wallet 1,000 ("Transfers") + wallet top-up 500
+        self.assertEqual((out["debit"], out["credit"], out["count"]), (14500.0, 0.0, 4))
+
+    def test_list_total_minus_excluded_equals_the_home_figure(self):
+        with patch("src.dashboard.today_ist", return_value=TODAY):
+            home = self.client.get("/api/dashboard", headers=self.h).json()["month"]
+        # the list also includes the statement row ("bill", 12,345), which Home does not count as money leaving
+        listed = self.client.get("/api/transactions?month=2026-10&limit=5", headers=self.h).json()["period_summary"]
+        reconciled = listed["total_debit"] - listed["excluded_from_home"]["debit"] - 12345
+        self.assertEqual(round(reconciled, 2), home["debit"])
+
+    def test_a_search_with_nothing_excluded_reports_zero(self):
+        r = self.client.get("/api/transactions?merchant=swiggy", headers=self.h).json()["period_summary"]
+        self.assertEqual(r["excluded_from_home"], {"debit": 0.0, "credit": 0.0, "count": 0})
+
+
+class TestDatabaseInstanceId(DashboardCase):
+    def test_is_stable_and_exposed_on_health_and_dashboard(self):
+        a = self.client.get("/api/health", headers=self.h).json()["instance_id"]
+        b = self.client.get("/api/health").json()["instance_id"]
+        with patch("src.dashboard.today_ist", return_value=TODAY):
+            c = self.client.get("/api/dashboard", headers=self.h).json()["instance_id"]
+        self.assertTrue(a)
+        self.assertEqual({a, b, c}, {a})
+
+    def test_a_recreated_database_has_a_different_id(self):
+        from sqlalchemy import delete
+        from src.db import AppMeta
+
+        before = self.client.get("/api/health").json()["instance_id"]
+        with self.Session() as s:
+            s.execute(delete(AppMeta))  # what a wiped-and-recreated database looks like
+            s.commit()
+        self.assertNotEqual(before, self.client.get("/api/health").json()["instance_id"])

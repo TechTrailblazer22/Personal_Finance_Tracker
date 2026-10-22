@@ -101,6 +101,15 @@ class TransactionSyncService extends ChangeNotifier {
     topic = forTopic;
     final account = _services.session.user?.sub ?? '';
 
+    // If the server lost its data (its database was recreated), what we uploaded before is gone: forget
+    // which windows were synced so they are uploaded again. Asking also wakes a sleeping server.
+    try {
+      final serverId = await _services.api.instanceId().timeout(const Duration(seconds: 45));
+      if (serverId != null) await _ledger.forgetIfServerChanged(serverId);
+    } catch (_) {
+      // cannot ask right now: carry on with what is remembered
+    }
+
     SmsTimeWindow? planned;
     try {
       planned = await _ledger.plan(account, request.window);
@@ -113,6 +122,8 @@ class TransactionSyncService extends ChangeNotifier {
     }
 
     final startedAt = _clock();
+    _liveRefreshedAt = _clock();
+    _liveRefreshedCount = 0;
     _set(SyncPhase.syncing);
     _importer.setWindow(planned);
     try {
@@ -158,8 +169,22 @@ class TransactionSyncService extends ChangeNotifier {
   /// Opens Android's App Info page (for the restricted-settings case).
   Future<void> openAppInfo() => _services.permissions.openAppInfo();
 
+  DateTime _liveRefreshedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _liveRefreshedCount = 0;
+
+  /// A long sync (a year of messages) takes minutes. Tell the open screens now and then that new
+  /// transactions have landed, so lists and totals fill in as it goes instead of only at the end.
+  static const _liveRefreshEvery = Duration(seconds: 8);
+
   void _onImporterChanged() {
-    if (syncing && !_disposed) notifyListeners(); // progress text
+    if (!syncing || _disposed) return;
+    notifyListeners(); // progress text
+    final saved = _importer.importedSoFar;
+    if (saved > _liveRefreshedCount && _clock().difference(_liveRefreshedAt) >= _liveRefreshEvery) {
+      _liveRefreshedAt = _clock();
+      _liveRefreshedCount = saved;
+      _services.notifyDataChanged();
+    }
   }
 
   @override

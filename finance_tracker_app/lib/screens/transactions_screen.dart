@@ -279,7 +279,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
 
     final days = c.days;
     return [
-      ResultsHeader(total: c.total, periodLabel: c.periodLabel, child: SummaryRow(summary: c.summary)),
+      ResultsHeader(total: c.total, periodLabel: c.periodLabel, summary: c.summary, child: SummaryRow(summary: c.summary)),
       const SizedBox(height: 12),
       search,
       const SizedBox(height: 12),

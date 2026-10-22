@@ -58,6 +58,7 @@ from src.db import (
     User,
     get_db_path,
     get_engine,
+    get_instance_id,
     get_session_factory,
     get_user_by_auth0_id,
     init_db,
@@ -68,6 +69,7 @@ from src.db import (
     save_transaction,
 )
 from src.bills import parse_due_reminder, upsert_sms_bill
+from src.cashflow import flow_kind, user_own_names
 from src.dashboard import compute_dashboard
 from src.insights import InsightsEngine
 from src.llm_fallback import OllamaFallbackParser
@@ -724,6 +726,8 @@ def api_health(
         "status": "ok",
         "database": "connected",
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        # Changes if the database was recreated (a host that loses its disk): clients use it to upload again
+        "instance_id": get_instance_id(session),
         "stats": {
             "transactions": tx_count,
             "processed_emails": em_count,
@@ -1047,6 +1051,27 @@ def api_auth_me(
 # Financial Core Endpoints
 # ------------------------------------------------------------------------------
 
+def _excluded_from_home(session: Session, filters: list[Any], current_user: dict) -> dict[str, Any]:
+    """How much of the matching debits and credits the Home dashboard does not count as spending or income:
+    payments to yourself and credit-card bill payments. Shown beside the totals so the two screens reconcile.
+    """
+    names = user_own_names(session, current_user)
+    out = {"debit": 0.0, "credit": 0.0, "count": 0}
+    grouped = session.execute(
+        select(Transaction.merchant, Transaction.category, Transaction.type,
+               func.coalesce(func.sum(Transaction.amount), 0.0), func.count(Transaction.id))
+        .where(*filters, Transaction.type.in_(("debit", "credit")))
+        .group_by(Transaction.merchant, Transaction.category, Transaction.type)
+    )
+    for merchant, category, txn_type, amount_sum, n in grouped:
+        if flow_kind(merchant, category, names):
+            out["debit" if txn_type == "debit" else "credit"] += float(amount_sum)
+            out["count"] += int(n)
+    out["debit"] = round(out["debit"], 2)
+    out["credit"] = round(out["credit"], 2)
+    return out
+
+
 @app.get("/api/transactions", tags=["Frontend API"])
 def api_get_transactions(
     q: Optional[str] = Query(None, description="Search term for merchant, category, or UPI ref"),
@@ -1145,13 +1170,16 @@ def api_get_transactions(
         ):
             totals.add(txn_type, float(amount_sum), int(n))
 
+    summary = totals.as_dict()
+    summary["excluded_from_home"] = _excluded_from_home(session, filters, current_user)
+
     return {
         "total": total,
         "offset": offset,
         "limit": limit,
         "items": [_txn_to_item(r) for r in page],
         "categories": VALID_CATEGORIES,
-        "period_summary": totals.as_dict(),
+        "period_summary": summary,
     }
 
 

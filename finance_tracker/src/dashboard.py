@@ -24,8 +24,8 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.cashflow import INVESTMENT_LABELS, flow_kind, investment_kind, own_names
-from src.db import Bill, Subscription, Transaction, User
+from src.cashflow import INVESTMENT_LABELS, flow_kind, investment_kind, user_own_names
+from src.db import Bill, Subscription, Transaction, get_instance_id
 from src.parsers.sms_rules import IST
 
 TOP_CATEGORIES = 6
@@ -139,8 +139,7 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
     window_start = _add_months(month_start, -(TREND_MONTHS - 1))  # first month of the trend
 
     # Names that identify the user themself, so paying yourself is not "spending"
-    db_user = session.scalar(select(User).where(User.auth0_id == user.get("sub", "")))
-    names = own_names(user.get("name"), db_user.name if db_user else None)
+    names = user_own_names(session, user)
 
     rows = session.execute(
         select(
@@ -312,6 +311,7 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
     excluded_total = sum(v[0] for v in excluded.values())
 
     return {
+        "instance_id": get_instance_id(session),
         "as_of": today.isoformat(),
         "currency": "INR",
         "ytd": {**ytd.as_dict(), "label": f"Jan – {today.strftime('%b %Y')}" if today.month > 1 else f"January {today.year}"},

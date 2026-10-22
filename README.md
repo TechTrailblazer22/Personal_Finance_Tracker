@@ -58,6 +58,16 @@ The app is a full client of the same backend as the website: **everything can be
 * **Notification access** is opened with a plain `startActivity` and read back on resume. (The listener plugin's own `requestPermission` answers the same Flutter call twice, which throws `IllegalStateException: Reply already submitted` when the user presses Back from Settings and crashed the app.) System screens are opened inside the app's task, so Back always returns to the app.
 * **Transactions → Clear** empties what is displayed (rows, totals, filters, the merchant text) and nothing else: no record is deleted and nothing is fetched until the next search. Searching again re-checks messages; the server recognises payments it already has.
 
+## Where the data lives (important on Render)
+
+The database is one SQLite file (`DATABASE_PATH`). On Render **a web service's disk is ephemeral and the free plan cannot attach a persistent disk**, so the file is recreated empty whenever the service redeploys or restarts. To make that survivable and visible:
+
+* The database has an `instance_id` (in `/api/health` and `/api/dashboard`). A recreated database has a new one.
+* The phone app remembers which message windows it has already uploaded, and forgets all of it when it sees a new `instance_id`, so the next Home open or search uploads the messages again. SMS-derived data therefore heals itself; manual entries, bank-statement imports, Gmail-synced records, bills from email and accounts created with a password do not.
+* For data that must not disappear, give the service a persistent disk (paid plan, mounted at `/app/data`) or move to a hosted database.
+
+The Transactions summary also shows how much of its totals the Home dashboard leaves out (payments to yourself, card-bill payments), so the two can be reconciled exactly.
+
 ## The dashboard (Home)
 
 Both clients draw `GET /api/dashboard`, so the website and the app always show the same numbers. Nothing is computed on the device and nothing is hard-coded.

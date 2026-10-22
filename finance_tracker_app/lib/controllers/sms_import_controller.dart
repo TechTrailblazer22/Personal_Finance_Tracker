@@ -141,6 +141,9 @@ class SmsImportController extends ChangeNotifier {
   String _unsentReason = '';
   String _label = '';
 
+  /// New transactions saved so far by the import in progress.
+  int get importedSoFar => _imported;
+
   bool get busy => phase == ImportPhase.askingPermission || phase == ImportPhase.scanning || phase == ImportPhase.uploading;
 
   void setWindow(SmsTimeWindow next) {

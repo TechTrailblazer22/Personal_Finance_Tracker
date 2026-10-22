@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 from typing import Any, Optional
+import uuid
 
 from dotenv import load_dotenv
 from sqlalchemy import (
@@ -32,6 +33,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from src.models import TransactionRecord
@@ -116,6 +118,15 @@ class Transaction(Base):
         Index("idx_txn_upi_ref", "upi_ref"),
         Index("idx_txn_user_id", "user_id"),
     )
+
+
+class AppMeta(Base):
+    """Small key/value facts about this database itself (for example which copy of it this is)."""
+
+    __tablename__ = "app_meta"
+
+    key = Column(String(50), primary_key=True)
+    value = Column(String(200), nullable=False)
 
 
 class SmsBlockedTemplate(Base):
@@ -389,6 +400,22 @@ def _migrate_db(engine: Engine) -> None:
             conn.commit()
     except Exception as e:
         logger.warning("Database migration encountered warning: %s", e)
+
+
+def get_instance_id(session: Session) -> str:
+    """An id that belongs to this database file. A brand-new (or wiped and recreated) database gets a new
+    one, which is how a client learns that everything it uploaded earlier is gone and must be sent again.
+    """
+    row = session.get(AppMeta, "instance_id")
+    if row is None:
+        row = AppMeta(key="instance_id", value=uuid.uuid4().hex)
+        session.add(row)
+        try:
+            session.commit()
+        except IntegrityError:  # two requests created it at once: use the winner
+            session.rollback()
+            row = session.get(AppMeta, "instance_id")
+    return row.value
 
 
 def init_db(engine: Optional[Engine] = None) -> None:

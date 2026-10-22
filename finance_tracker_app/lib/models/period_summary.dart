@@ -11,6 +11,12 @@ class PeriodSummary {
   final int debitCount;
   final int investedCount;
 
+  /// Part of [debit] / [credit] that the Home dashboard does not count as spending or income: payments to
+  /// yourself and credit-card bill payments. Lets this list and Home be reconciled number for number.
+  final double excludedDebit;
+  final double excludedCredit;
+  final int excludedCount;
+
   const PeriodSummary({
     this.credit = 0,
     this.debit = 0,
@@ -18,6 +24,9 @@ class PeriodSummary {
     this.creditCount = 0,
     this.debitCount = 0,
     this.investedCount = 0,
+    this.excludedDebit = 0,
+    this.excludedCredit = 0,
+    this.excludedCount = 0,
   });
 
   static const PeriodSummary empty = PeriodSummary();
@@ -26,7 +35,12 @@ class PeriodSummary {
     if (json is! Map) return empty;
     double d(String k) => (json[k] as num?)?.toDouble() ?? 0;
     int i(String k) => (json[k] as num?)?.toInt() ?? 0;
+    final out = json['excluded_from_home'];
+    final excluded = out is Map ? out : const {};
     return PeriodSummary(
+      excludedDebit: (excluded['debit'] as num?)?.toDouble() ?? 0,
+      excludedCredit: (excluded['credit'] as num?)?.toDouble() ?? 0,
+      excludedCount: (excluded['count'] as num?)?.toInt() ?? 0,
       credit: d('total_credit'),
       debit: d('total_debit'),
       invested: d('total_invested'),
@@ -47,5 +61,8 @@ class PeriodSummary {
         creditCount: creditCount + other.creditCount,
         debitCount: debitCount + other.debitCount,
         investedCount: investedCount + other.investedCount,
+        excludedDebit: excludedDebit + other.excludedDebit,
+        excludedCredit: excludedCredit + other.excludedCredit,
+        excludedCount: excludedCount + other.excludedCount,
       );
 }

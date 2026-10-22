@@ -5,7 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../controllers/transactions_controller.dart';
+import '../models/period_summary.dart';
 import '../models/search_filters.dart';
+import '../ui/format.dart';
 import '../ui/widgets.dart';
 
 const _monthNames = [
@@ -395,11 +397,28 @@ class _SearchPanelState extends State<SearchPanel> {
 
 /// Count of matches plus the credit / debit / net card: shown above the list.
 class ResultsHeader extends StatelessWidget {
-  const ResultsHeader({super.key, required this.total, required this.periodLabel, required this.child});
+  const ResultsHeader({super.key, required this.total, required this.periodLabel, required this.child, this.summary});
 
   final int total;
   final String periodLabel;
   final Widget child;
+
+  /// When given, a line explains any part of the totals that the Home dashboard leaves out.
+  final PeriodSummary? summary;
+
+  String _note() {
+    final s = summary;
+    if (s == null || s.excludedCount == 0) {
+      return 'Totals cover every matching transaction. Nothing here is left out of the Home dashboard.';
+    }
+    final parts = [
+      if (s.excludedDebit > 0) '${formatInr(s.excludedDebit)} of the debit',
+      if (s.excludedCredit > 0) '${formatInr(s.excludedCredit)} of the credit',
+    ].join(' and ');
+    return '$parts (${s.excludedCount} transaction${s.excludedCount == 1 ? '' : 's'}) is money moved between your own accounts or '
+        'a credit-card bill payment. It is counted here but not on Home, which would show debit ${formatInr(s.debit - s.excludedDebit)}'
+        '${s.excludedCredit > 0 ? ' and credit ${formatInr(s.credit - s.excludedCredit)}' : ''}.';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -418,7 +437,8 @@ class ResultsHeader extends StatelessWidget {
           child,
           const SizedBox(height: 10),
           Text(
-            'Totals cover every matching transaction, including transfers and card payments. The Home dashboard leaves those out.',
+            _note(),
+            key: const Key('reconcile_note'),
             style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
           ),
         ],
