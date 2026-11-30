@@ -116,7 +116,7 @@ def test_register_and_login_flow(client):
         json={"name": "Aditya Sharma", "email": test_email, "password": test_password},
     )
     assert dup_res.status_code == 400
-    assert dup_res.json()["detail"] == "You already have an account with this email. Please log in."
+    assert dup_res.json()["detail"] == "You already have an account with this email. Please sign in (or use Forgot password)."
 
     # 3. Login with wrong password should fail
     wrong_pwd_res = client.post(
@@ -124,15 +124,15 @@ def test_register_and_login_flow(client):
         json={"email": test_email, "password": "WrongPassword999"},
     )
     assert wrong_pwd_res.status_code == 401
-    assert wrong_pwd_res.json()["detail"] == "Incorrect password. Please try again."
+    assert wrong_pwd_res.json()["detail"] == "Incorrect email or password."
 
     # 4. Login with non-existent email should fail
     no_acc_res = client.post(
         "/api/auth/login",
         json={"email": "nonexistent@example.com", "password": "AnyPassword"},
     )
-    assert no_acc_res.status_code == 404
-    assert no_acc_res.json()["detail"] == "No account found with this email. Please sign up."
+    assert no_acc_res.status_code == 401  # the same answer as a wrong password: no way to probe who has an account
+    assert no_acc_res.json()["detail"] == "Incorrect email or password."
 
     # 5. Login with correct password should succeed
     login_res = client.post(

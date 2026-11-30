@@ -58,15 +58,50 @@ The app is a full client of the same backend as the website: **everything can be
 * **Notification access** is opened with a plain `startActivity` and read back on resume. (The listener plugin's own `requestPermission` answers the same Flutter call twice, which throws `IllegalStateException: Reply already submitted` when the user presses Back from Settings and crashed the app.) System screens are opened inside the app's task, so Back always returns to the app.
 * **Transactions → Clear** empties what is displayed (rows, totals, filters, the merchant text) and nothing else: no record is deleted and nothing is fetched until the next search. Searching again re-checks messages; the server recognises payments it already has.
 
+## Signing in: email, Google, forgot password
+
+Three ways in, on the website and in the app: **email + password**, **Google** (sign in and sign up are the same button), and **Forgot password**. Nothing is shown that the server cannot actually do: the Google button appears only when `GOOGLE_CLIENT_ID` is set, and "Forgot password?" only when a mail provider is set.
+
+**Set up Google (once, about 10 minutes, free)**
+1. Google Cloud Console > create a project > *APIs & Services* > *OAuth consent screen* (External, add your email as a test user, or publish it).
+2. *Credentials* > *Create credentials* > *OAuth client ID* > **Web application**. Under *Authorized JavaScript origins* add `https://aditya-finance-frontend.onrender.com` (and `http://localhost:5173` for development). Copy the **client ID**.
+3. Put it in `GOOGLE_CLIENT_ID` (Render > Environment, and `finance_tracker/.env` locally). The website picks it up from `/api/auth/config`; no website rebuild.
+4. For the **Android app**, in the same project create a second OAuth client of type **Android**: package name `com.financetracker.finance_tracker_app` and the **SHA-1** of the key the APK is signed with (`keytool -list -v -keystore <your keystore>`; for the debug build it is the debug keystore's). Release APKs are currently signed with the debug key, so create a real keystore before giving the app to clients, and register *that* SHA-1. The app needs no other file: it reads the web client ID from the server.
+
+**Set up the reset email (once)**: create a free [Brevo](https://www.brevo.com) account, verify a sender address, create an API key, and set `MAIL_FROM="Finance Tracker <you@example.com>"` and `BREVO_API_KEY`. (Render's free plan blocks SMTP, so an HTTP provider is used; `RESEND_API_KEY` and plain SMTP are also supported.) The email links to `PUBLIC_WEB_URL/#reset=...`; the link works once, for 30 minutes, and choosing a new password signs the person in and ends every older session. In the app, "Forgot password?" asks for the link; the new password is chosen in the phone's browser.
+
+**What protects it**
+* Passwords: PBKDF2-HMAC-SHA256, 310,000 rounds, salted; older hashes are upgraded at next sign-in. Minimum 8 characters.
+* Sign-in answers are identical for "no such account" and "wrong password"; attempts are rate-limited per address and per caller (429 with a wait time); forgot-password never reveals whether an address is registered and is limited per address.
+* A Google account is trusted only after the server verifies Google's signature, our client ID as audience, and `email_verified`. Because password sign-up does not verify email, signing in with Google to an address that was registered by password but never verified removes that password (the real owner uses *Forgot password*), so nobody can pre-register someone else's address and keep a way in.
+* Demo tokens and the demo sandbox exist only in development. In production they are refused.
+* The browser may call the API only from the website's own address (`ALLOWED_ORIGINS` adds more); the API documentation pages are off in production; bank-message text is never written to logs.
+
 ## Where the data lives (important on Render)
 
 The database is one SQLite file (`DATABASE_PATH`). On Render **a web service's disk is ephemeral and the free plan cannot attach a persistent disk**, so the file is recreated empty whenever the service redeploys or restarts. To make that survivable and visible:
 
 * The database has an `instance_id` (in `/api/health` and `/api/dashboard`). A recreated database has a new one.
 * The phone app remembers which message windows it has already uploaded, and forgets all of it when it sees a new `instance_id`, so the next Home open or search uploads the messages again. SMS-derived data therefore heals itself; manual entries, bank-statement imports, Gmail-synced records, bills from email and accounts created with a password do not.
+* The website compares `instance_id` with the one it saw last time and, when it changed, shows a "The server's data was reset" notice until it is dismissed, so an empty site is explained instead of looking broken.
 * For data that must not disappear, give the service a persistent disk (paid plan, mounted at `/app/data`) or move to a hosted database.
 
 The Transactions summary also shows how much of its totals the Home dashboard leaves out (payments to yourself, card-bill payments), so the two can be reconciled exactly.
+
+## How the website stays in step with the phone
+
+* `GET /api/health` (every 10 s while the tab is visible) returns the signed-in account's **phone status** (`listener`: last sync time in Indian time, and how many transactions came from SMS and from payment notifications) and a **`data_version`** fingerprint of its transactions, bills, investments and subscriptions. When the version changes, the open page and the Home figures reload quietly, so a bill reminder the phone sends appears without a manual refresh. Anonymous callers (the phone's wake-up probe) get only `instance_id`.
+* SMS, payment notifications and Gmail are three separate channels (`💬 SMS`, `📱 Mobile`, `✉️ Gmail`) in the transaction badges and on **Channel Breakdown**; a row is listed under the same tab whose card counted it.
+* "Today", "this month" and "the past 7 days" mean Indian time everywhere (`src/dates.py: today_ist`), on the dashboard and in AI Insights.
+
+## Shipping an update to the live site
+
+Render deploys from GitHub, so **nothing reaches the website or the backend until it is committed and pushed**: the live site only ever shows what `origin/master` contains. Check `git status` and `git log origin/master..HEAD` first; they should both be empty after a release.
+
+1. Run the checks: `cd finance_tracker && python -m pytest tests`, then `cd frontend && npm test && npm run build`.
+2. Commit and push to `master`. Both Render services redeploy (a free service can take a few minutes, and the backend restarts, which on the free plan resets its database: see above).
+3. Open `https://aditya-finance-backend.onrender.com/api/health` (it should answer `"status": "ok"` with an `instance_id`) and then the website. The phone app re-uploads its messages the next time it is opened.
+4. Rebuild the Android app (`flutter build apk --release`) when the app code changed; it is not part of the Render deploy.
 
 ## The dashboard (Home)
 
@@ -84,6 +119,11 @@ Both clients draw `GET /api/dashboard`, so the website and the app always show t
 **Definitions** (also shown in the app under *How these numbers are calculated*):
 
 * Debit / credit / net use real money movement only (`debit` and `credit` rows). **Own-account transfers** (category *Transfers*, your own name, wallet top-ups) and **credit-card bill payments** (CRED, "credit card bill") are excluded, because the card purchases they settle are already counted. Bank statements (`bill` rows) are liabilities, not money leaving. Change a row's category to *Transfers* to correct a miscounted one.
+* **Credit cards: two ways to count them** (per user, `PUT /api/settings {"count_cards_at_payment": ...}`, shown as `cards_counted` on the dashboard).
+  * *At purchase* (default): a card purchase counts on the day it is made; the card-bill payment is left out so the same money is not counted twice.
+  * *At payment*: card purchases are left out (still listed, `is_card: true`) and the bank debit that pays the card's bill counts like any other debit, in the month it happens. Nothing is moved between months by hand.
+  * Where to change it: the website's profile (top-right avatar, "Credit card spending") and the app's **More → Your money** switch. A row made on a card shows a CARD tag; the card button on the website's Transactions table, or "Made on a credit card" in the app's transaction details, corrects one.
+  * A row is a card purchase when its message says "credit card", comes from a card-only sender (SBICRD, ONECARD...), or quotes an "available limit" rather than a balance. A message that is a card-bill *payment*, or only names a debit card, is not. `PUT /api/transactions/{id}/card` corrects a row the app could not tell.
 * **Investments** (type `investment`) are separate; SIP vs IPO is read from the payee text (`IPO - ...`, funds, SIPs).
 * **This month** = the calendar month up to today; **year to date** = 1 January up to today; all in Indian time; future-dated rows are ignored. **Versus last month** compares the same elapsed days of both months.
 * **Not shown, on purpose:** account balance, budget utilisation and investment returns, because the app only knows amounts that moved, not balances, budgets or market values. The dashboard says so instead of guessing.

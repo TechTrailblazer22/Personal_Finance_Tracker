@@ -415,8 +415,11 @@ class ResultsHeader extends StatelessWidget {
       if (s.excludedDebit > 0) '${formatInr(s.excludedDebit)} of the debit',
       if (s.excludedCredit > 0) '${formatInr(s.excludedCredit)} of the credit',
     ].join(' and ');
+    final what = s.cardsAtPayment
+        ? 'a credit-card purchase (counted when the card bill is paid)'
+        : 'a credit-card bill payment';
     return '$parts (${s.excludedCount} transaction${s.excludedCount == 1 ? '' : 's'}) is money moved between your own accounts or '
-        'a credit-card bill payment. It is counted here but not on Home, which would show debit ${formatInr(s.debit - s.excludedDebit)}'
+        '$what. It is counted here but not on Home, which would show debit ${formatInr(s.debit - s.excludedDebit)}'
         '${s.excludedCredit > 0 ? ' and credit ${formatInr(s.credit - s.excludedCredit)}' : ''}.';
   }
 

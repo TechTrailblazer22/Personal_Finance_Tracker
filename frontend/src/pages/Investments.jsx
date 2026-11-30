@@ -1,19 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { TrendingUp, PieChart, ShieldCheck, RefreshCw } from 'lucide-react';
+import { TrendingUp, PieChart, RefreshCw } from 'lucide-react';
 import EmptyState from '../components/EmptyState';
-import { SkeletonCard, SkeletonTable } from '../components/Skeleton';
+import { SkeletonTable } from '../components/Skeleton';
 import { useCountUp } from '../hooks/useCountUp';
 import { api } from '../api';
+import { useRefreshOn } from '../hooks/useRefreshOn';
 
-export default function Investments({ onShowToast }) {
+export default function Investments({ onShowToast, refreshKey }) {
   const [data, setData] = useState({ items: [], total_invested: 0 });
   const [loading, setLoading] = useState(true);
 
   const animatedInvested = useCountUp(data.total_invested || 0, 800, 2);
 
-  const loadInvestments = async () => {
+  const loadInvestments = async (silent = false) => {
     try {
-      setLoading(true);
+      if (silent !== true) setLoading(true);
       const res = await api.getInvestments();
       setData(res);
     } catch (err) {
@@ -26,6 +27,7 @@ export default function Investments({ onShowToast }) {
   useEffect(() => {
     loadInvestments();
   }, []);
+  useRefreshOn(refreshKey, () => loadInvestments(true));
 
   return (
     <div className="page-container page-transition-wrapper">

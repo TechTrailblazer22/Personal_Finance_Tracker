@@ -19,6 +19,9 @@ class AuthSession extends ChangeNotifier {
   /// Shown once on the sign-in screen after a session was cut short (expired token).
   String? notice;
 
+  /// Something to tell the person once, right after a sign-in (shown by the sign-in screen, then cleared).
+  String? afterSignInNotice;
+
   SessionStatus get status => _status;
   SessionUser? get user => _user;
   bool get isSignedIn => _status == SessionStatus.signedIn;
@@ -50,6 +53,9 @@ class AuthSession extends ChangeNotifier {
   Future<void> signIn(String email, String password) async =>
       _adopt(await _api.signIn(email.trim().toLowerCase(), password));
 
+  /// [idToken] is what Google gave the app. Sign-in and sign-up are the same call: a new Google user gets an account.
+  Future<void> signInWithGoogle(String idToken) async => _adopt(await _api.signInWithGoogle(idToken));
+
   Future<void> register(String name, String email, String password) async =>
       _adopt(await _api.register(name.trim(), email.trim().toLowerCase(), password));
 
@@ -58,6 +64,10 @@ class AuthSession extends ChangeNotifier {
     _user = result.user;
     _status = SessionStatus.signedIn;
     notice = null;
+    afterSignInNotice = result.passwordRemoved
+        ? 'Signed in with Google. The old password on this account was removed because the email was never verified. '
+            'Use "Forgot password" if you want to sign in with a password again.'
+        : null;
     notifyListeners();
   }
 

@@ -40,7 +40,7 @@ export default function OnboardingBanner({ onSyncGmail, isSyncing, onNavigate, t
           </div>
           <h2 className="onboarding-title">Welcome to Nexus Finance Intelligence!</h2>
           <p className="onboarding-subtitle">
-            Capture all your expenses automatically via Gmail Sync & real-time Android push notifications.
+            Capture all your expenses automatically from your bank SMS, real-time Android payment notifications and Gmail.
           </p>
         </div>
         <button className="onboarding-close" onClick={handleDismiss} title="Dismiss">
@@ -74,16 +74,16 @@ export default function OnboardingBanner({ onSyncGmail, isSyncing, onNavigate, t
           <div className="step-num">Step 2</div>
           <div className="step-content">
             <div className="step-title">
-              <Smartphone size={16} style={{ color: 'var(--violet)' }} /> Android Push Listener
+              <Smartphone size={16} style={{ color: 'var(--violet)' }} /> Android App (SMS + alerts)
             </div>
             <div className="step-desc">
-              Listens live to UPI alerts (GPay, PhonePe, Paytm, HDFC, SBI) within 2 seconds of payment.
+              Sign in to the Android app with this account. It sends your past bank SMS and listens live to UPI alerts (GPay, PhonePe, Paytm, HDFC, SBI).
             </div>
             <button
               className="btn btn-secondary step-btn"
               onClick={() => onNavigate('channels')}
             >
-              View Mobile Ingestion <ArrowRight size={14} />
+              See what your phone sent <ArrowRight size={14} />
             </button>
           </div>
         </div>

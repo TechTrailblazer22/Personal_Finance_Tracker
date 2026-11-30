@@ -6,6 +6,7 @@ import 'api_client.dart';
 import 'auth_session.dart';
 import 'database_helper.dart';
 import 'finance_api.dart';
+import 'google_sign_in_gateway.dart';
 import 'permission_service.dart';
 import 'sms_reader.dart';
 import 'storage_service.dart';
@@ -47,9 +48,14 @@ class AppServices {
     required this.permissions,
     required this.captureLog,
     required this.smsReader,
+    GoogleSignInGateway? googleSignIn,
     this.openUrl = _launchExternally,
     TransactionSyncService Function(AppServices services)? syncFactory,
-  }) : _syncFactory = syncFactory;
+  })  : googleSignIn = googleSignIn ?? PlayServicesGoogleSignIn(),
+        _syncFactory = syncFactory;
+
+  /// "Sign in with Google" (replaced in tests).
+  final GoogleSignInGateway googleSignIn;
 
   final TransactionSyncService Function(AppServices services)? _syncFactory;
 

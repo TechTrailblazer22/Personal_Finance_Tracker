@@ -75,6 +75,10 @@ class TransactionRecord(BaseModel):
         default=None,
         description="Optional auxiliary data (e.g. reference number, due date, original subject)",
     )
+    is_card: bool = Field(
+        default=False,
+        description="True when the money moved on a credit card (a purchase or refund), not on a bank account",
+    )
     user_id: Optional[str] = Field(
         default="default_user",
         description="User account identifier linking record to dashboard user",

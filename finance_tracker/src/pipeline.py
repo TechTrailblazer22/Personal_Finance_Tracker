@@ -1,6 +1,6 @@
 """Parsing pipeline coordinator.
 
-Connects the ParserRegistry, OllamaFallbackParser, Categorizer, and Deduplication logic
+Connects the ParserRegistry, LlmFallbackParser, Categorizer, and Deduplication logic
 to convert raw EmailMessages into standardized, deduplicated TransactionRecords.
 """
 
@@ -11,7 +11,7 @@ from typing import Optional
 
 from src.categorizer import Categorizer
 from src.gmail_client import EmailMessage
-from src.llm_fallback import OllamaFallbackParser
+from src.llm_fallback import LlmFallbackParser
 from src.models import TransactionRecord
 from src.parsers.registry import ParserRegistry
 
@@ -29,13 +29,13 @@ class ParsingPipeline:
         """Initialize pipeline components.
 
         Args:
-            enable_llm_fallback: Whether to query Ollama when regex parsers find no match.
+            enable_llm_fallback: Whether to query the LLM when regex parsers find no match.
             ollama_model: Specific Ollama model name to use for fallback.
         """
         self.registry = ParserRegistry()
         self.categorizer = Categorizer()
         self.enable_llm_fallback = enable_llm_fallback
-        self.llm_fallback = OllamaFallbackParser(model=ollama_model)
+        self.llm_fallback = LlmFallbackParser(model=ollama_model)
 
         self.processed_dedup_keys: set[str] = set()
 

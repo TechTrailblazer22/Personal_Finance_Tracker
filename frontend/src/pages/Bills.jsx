@@ -6,6 +6,7 @@ import { useCountUp } from '../hooks/useCountUp';
 import { billState, dueLabel, summarizeBills } from '../utils/billStatus';
 import { inr } from '../utils/money';
 import { api } from '../api';
+import { useRefreshOn } from '../hooks/useRefreshOn';
 import '../dashboard.css';
 
 const STATE_BADGE = {
@@ -15,7 +16,7 @@ const STATE_BADGE = {
   pending: { cls: 'badge-bill', text: 'PENDING' },
 };
 
-export default function Bills({ onShowToast }) {
+export default function Bills({ onShowToast, refreshKey }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -24,9 +25,9 @@ export default function Bills({ onShowToast }) {
   const summary = React.useMemo(() => summarizeBills(items), [items]);
   const animatedPendingAmount = useCountUp(summary.pendingAmount, 800, 2);
 
-  const loadBills = async () => {
+  const loadBills = async (silent = false) => {
     try {
-      setLoading(true);
+      if (silent !== true) setLoading(true);
       setLoadError('');
       const res = await api.getBills();
       setItems(res.items || []);
@@ -41,6 +42,8 @@ export default function Bills({ onShowToast }) {
   useEffect(() => {
     loadBills();
   }, []);
+  // The phone brought in a bill reminder (or one was paid elsewhere): show it without a loading flash
+  useRefreshOn(refreshKey, () => loadBills(true));
 
   const handlePayBill = async (billId, billerName) => {
     try {

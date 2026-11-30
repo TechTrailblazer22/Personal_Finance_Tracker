@@ -196,6 +196,7 @@ class RuleResult:
     upi_ref: Optional[str] = None
     kind: Optional[str] = None  # movement | mandate | recharge | ipo | sip | cashback | receipt
     confidence: str = "medium"
+    is_card: bool = False  # the money moved on a credit card (see is_credit_card_message)
 
 
 # ------------------------------------------------------------------------------
@@ -213,12 +214,24 @@ def mask_urls_and_phones(text: str) -> str:
     return PHONE_RE.sub(" [PHONE] ", masked)
 
 
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_NUM_RE = re.compile(NUM)
+
+
 def mask_for_llm(text: str) -> str:
     """Strip personal identifiers before a message is sent to any external model."""
-    masked = mask_urls_and_phones(normalize(text))
+    # Email addresses first: a UPI id (name@bank) has no dot after the @, so it is left to the rules below
+    masked = EMAIL_RE.sub("[EMAIL]", normalize(text))
+    masked = mask_urls_and_phones(masked)
     masked = re.sub(r"(?<=[Xx*])\d{2,6}\b", "####", masked)
     masked = re.sub(r"\b\d{9,}\b", "[ID]", masked)
     return masked
+
+
+def amount_appears_in(text: str, amount: float) -> bool:
+    """Whether [amount] is written somewhere in [text] (so a model cannot invent a figure)."""
+    present = {round(float(m.group(1).replace(",", "")), 2) for m in _NUM_RE.finditer(text or "")}
+    return round(float(amount), 2) in present
 
 
 def template_hash(text: str) -> str:
@@ -276,6 +289,50 @@ def is_trusted_sender(sender: Optional[str]) -> bool:
     m = _SENDER_RE.match(s)
     header = m.group(1) if m else s
     return any(header == h or header.startswith(h) for h in TRUSTED_HEADERS)
+
+
+# ------------------------------------------------------------------------------
+# Credit-card detection
+# ------------------------------------------------------------------------------
+# Headers that only ever send credit-card alerts (a bank's own header, such as HDFCBK, sends both kinds)
+CARD_ONLY_HEADERS = ("SBICRD", "SBICARD", "ONECARD", "AMEXIN")
+
+_CREDIT_CARD_RE = re.compile(
+    r"\bcredit\s*card\b|\bcc\s*(?:ending|x+|\*+|no\b)"  # "HDFC Credit Card", "CC ending 1234"
+    r"|\b(?:avl|avail(?:able)?)\.?\s*(?:credit\s*)?(?:lmt|limit)\b",  # a card has a limit; an account has a balance
+    _I,
+)
+_DEBIT_CARD_RE = re.compile(r"\bdebit\s*card\b", _I)
+# Paying the card's bill from a bank account mentions the card too, but the money moved on the BANK account.
+# That debit is what should count (it is the spending catching up), so it must not look like a card purchase.
+_PAYING_A_CARD_RE = re.compile(
+    r"\b(?:to|towards)\b[^.\n]{0,40}\bcredit\s*card\b|\bcredit\s*card\s*(?:bill|payment|dues|outstanding|autopay)\b"
+    r"|\bcc\s*(?:bill|payment|dues)\b",
+    _I,
+)
+
+
+def is_paying_a_card_bill(text: str) -> bool:
+    """True when the text is about paying a credit card's bill (money leaving a bank account towards the card)."""
+    return bool(_PAYING_A_CARD_RE.search(normalize(text)))
+
+
+def is_credit_card_message(text: str, sender: Optional[str] = None) -> bool:
+    """True when the money in this message moved on a credit card (a purchase or refund), not on a bank account.
+
+    Signals: the words "credit card", a card-only sender header, or "available limit" (cards report a limit,
+    accounts report a balance). A message that is the *payment* of a card bill is not a card purchase, and a
+    message that only names a debit card is not a credit card.
+    """
+    t = normalize(text)
+    if not t or _PAYING_A_CARD_RE.search(t):
+        return False
+    if _CREDIT_CARD_RE.search(t):
+        return True
+    if _DEBIT_CARD_RE.search(t):
+        return False
+    m = _SENDER_RE.match((sender or "").strip().upper())
+    return bool(m and m.group(1) in CARD_ONLY_HEADERS)
 
 
 def _to_float(raw: str) -> Optional[float]:
@@ -597,6 +654,8 @@ def analyze(text: str, sender: str = "") -> RuleResult:
         if res:
             if res.confidence == "medium" and is_trusted_sender(sender):
                 res.confidence = "high"
+            if res.txn_type in ("debit", "credit"):
+                res.is_card = is_credit_card_message(raw, sender)
             return res
 
     reason = negative_reason(t)

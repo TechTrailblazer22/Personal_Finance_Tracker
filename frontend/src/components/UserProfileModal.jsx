@@ -9,13 +9,13 @@ import {
   Calendar,
   CheckCircle2,
   X,
-  ExternalLink,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
 import AppPasswordSection from './AppPasswordSection';
+import CardCountingSection from './CardCountingSection';
 
-export default function UserProfileModal({ isOpen, onClose }) {
-  const { user, logout, isAuth0Configured } = useAuth();
+export default function UserProfileModal({ isOpen, onClose, onSettingsChanged }) {
+  const { user, logout } = useAuth();
 
   if (!isOpen || !user) return null;
 
@@ -69,17 +69,17 @@ export default function UserProfileModal({ isOpen, onClose }) {
 
           <div className="spec-item">
             <div className="spec-label">
-              <Lock size={13} /> Authorization Flow
+              <Lock size={13} /> Session
             </div>
-            <div className="spec-val">OAuth 2.0 + PKCE (RFC 7636)</div>
+            <div className="spec-val">Signed token, ends when the password changes</div>
           </div>
 
           <div className="spec-item">
             <div className="spec-label">
-              <ShieldCheck size={13} /> Tenant Engine
+              <ShieldCheck size={13} /> Sign-in method
             </div>
             <div className="spec-val">
-              {isAuth0Configured ? 'Auth0 Cloud Enterprise' : 'Local Verified Sandbox'}
+              {String(user.provider || '').startsWith('google') ? 'Google' : 'Email and password'}
             </div>
           </div>
 
@@ -92,6 +92,9 @@ export default function UserProfileModal({ isOpen, onClose }) {
             </div>
           </div>
         </div>
+
+        {/* How credit-card spending is counted */}
+        <CardCountingSection onChanged={onSettingsChanged} />
 
         {/* Password for signing in to the mobile app */}
         <AppPasswordSection email={user.email} />

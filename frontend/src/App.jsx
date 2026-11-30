@@ -13,6 +13,7 @@ import Sidebar from './components/Sidebar';
 import TopHeader from './components/TopHeader';
 import OnboardingBanner from './components/OnboardingBanner';
 import AddTransactionModal from './components/AddTransactionModal';
+import ServerResetBanner from './components/ServerResetBanner';
 
 // Pages
 import Overview from './pages/Overview';
@@ -29,6 +30,15 @@ import PayeeExplorer from './pages/PayeeExplorer';
 // API Client
 import { api } from './api';
 import { createLatestGate } from './utils/latestRequest';
+import { snapshotOf, compareSnapshots } from './utils/dataVersion';
+import {
+  compareServerInstance,
+  loadSavedInstance,
+  saveInstance,
+  rememberResetNotice,
+  hasResetNotice,
+  clearResetNotice,
+} from './utils/serverReset';
 
 const localDay = () => {
   const d = new Date();
@@ -36,7 +46,7 @@ const localDay = () => {
 };
 
 function DashboardContent() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, user } = useAuth();
   const [activePage, setActivePage] = useState('overview');
   const [dashboard, setDashboard] = useState(null);
   const [dashboardLoading, setDashboardLoading] = useState(true);
@@ -50,7 +60,9 @@ function DashboardContent() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [showAddModal, setShowAddModal] = useState(false);
   const [requestedPayee, setRequestedPayee] = useState(null);
-  const lastCountRef = useRef(null);
+  const [serverReset, setServerReset] = useState(() => hasResetNotice());
+  // What the last health report said (data version + transaction count), to tell when the open page is stale
+  const snapshotRef = useRef(null);
   const dashboardGate = useRef(createLatestGate());
   const dashboardDayRef = useRef(null);
 
@@ -72,18 +84,30 @@ function DashboardContent() {
     try {
       if (!silent) setIsRefreshing(true);
       // The cheap health probe runs on every poll; the dashboard aggregate is only refetched on
-      // explicit/first loads or when the transaction count actually changed.
+      // explicit/first loads or when something the site lists actually changed on the server (a new
+      // transaction, or a bill / investment the phone brought in).
       const health = await api.getHealth().catch((err) => {
         console.warn('Health fetch notice:', err.message);
         return null;
       });
-      const healthCount = health?.stats?.transactions;
-      const countChanged =
-        healthCount !== undefined && lastCountRef.current !== null && healthCount !== lastCountRef.current;
+      const next = health?.stats ? snapshotOf(health) : null;
+      const { changed, added } = compareSnapshots(snapshotRef.current, next);
+      const firstReport = snapshotRef.current === null;
       // The day rolling over changes what "this month" and "today" mean even if nothing new arrived
       const dayChanged = dashboardDayRef.current !== null && dashboardDayRef.current !== localDay();
-      const needDashboard = !silent || forceDashboard || countChanged || dayChanged || lastCountRef.current === null;
-      if (healthCount !== undefined) lastCountRef.current = healthCount;
+      const needDashboard = !silent || forceDashboard || changed || dayChanged || firstReport;
+      if (next) snapshotRef.current = next;
+
+      // A different database id than last visit: the server lost its data (free hosting wipes its disk)
+      if (health?.instance_id) {
+        const verdict = compareServerInstance(loadSavedInstance(), health.instance_id);
+        saveInstance(health.instance_id);
+        if (verdict === 'reset') {
+          rememberResetNotice();
+          setServerReset(true);
+          localStorage.removeItem(`nexus_last_known_txns:${user?.sub || ''}`);
+        }
+      }
 
       if (needDashboard) {
         const requestId = dashboardGate.current.begin();
@@ -106,31 +130,26 @@ function DashboardContent() {
       if (health && health.stats) {
         setListenerHealth(health.listener);
         const currentCount = health.stats.transactions || 0;
+        const countKey = `nexus_last_known_txns:${user?.sub || ''}`;
 
-        setSystemStats((prev) => {
-          if (prev) {
-            if (currentCount !== prev.transactions) {
-              // Any change (imports, removals, clears) refreshes the open page; only additions get a toast
-              if (currentCount > prev.transactions) {
-                const diff = currentCount - prev.transactions;
-                showToast(`⚡ ${diff > 1 ? `${diff} new transactions` : 'New transaction'} captured from phone in real-time!`, 'success');
-              }
-              setRefreshKey((k) => k + 1);
-            }
-          } else {
-            // First load when reopening the browser or returning to PC
-            const storedCountStr = localStorage.getItem('nexus_last_known_txns');
-            if (storedCountStr !== null) {
-              const storedCount = parseInt(storedCountStr, 10);
-              if (currentCount > storedCount) {
-                const diff = currentCount - storedCount;
-                showToast(`🔔 Captured ${diff} new transaction${diff > 1 ? 's' : ''} from your phone while away!`, 'success');
-              }
+        if (!firstReport) {
+          // Any change (imports, removals, bills, clears) refreshes the open page; only additions get a toast
+          if (added > 0) {
+            showToast(`⚡ ${added > 1 ? `${added} new transactions` : 'New transaction'} received from your phone!`, 'success');
+          }
+          if (changed) setRefreshKey((k) => k + 1);
+        } else {
+          // First load when reopening the browser or returning to PC
+          const storedCountStr = localStorage.getItem(countKey);
+          if (storedCountStr !== null) {
+            const diff = currentCount - parseInt(storedCountStr, 10);
+            if (diff > 0) {
+              showToast(`🔔 ${diff} new transaction${diff > 1 ? 's' : ''} arrived from your phone while you were away!`, 'success');
             }
           }
-          localStorage.setItem('nexus_last_known_txns', currentCount.toString());
-          return health.stats;
-        });
+        }
+        localStorage.setItem(countKey, currentCount.toString());
+        setSystemStats(health.stats);
       }
     } catch (err) {
       console.error('Error fetching global data:', err);
@@ -153,6 +172,9 @@ function DashboardContent() {
       return () => {
         clearInterval(interval);
         document.removeEventListener('visibilitychange', onVisible);
+        // Signing out (or in as someone else) starts from a clean slate: nothing of the last account is compared
+        snapshotRef.current = null;
+        dashboardDayRef.current = null;
       };
     }
   }, [isAuthenticated]);
@@ -176,7 +198,7 @@ function DashboardContent() {
 
   // Coming back to Home shows fresh numbers (e.g. after a category was changed or rows were imported)
   useEffect(() => {
-    if (isAuthenticated && activePage === 'overview' && lastCountRef.current !== null) {
+    if (isAuthenticated && activePage === 'overview' && snapshotRef.current !== null) {
       loadGlobalData(true, true);
     }
   }, [activePage]);
@@ -215,7 +237,7 @@ function DashboardContent() {
       case 'channels':
         return {
           title: 'Channel Breakdown',
-          subtitle: 'Monthly and weekly records of Gmail sync versus mobile push notifications individually',
+          subtitle: 'Monthly and weekly records of Gmail, SMS and mobile push notifications, each counted separately',
         };
       case 'spending':
         return {
@@ -298,6 +320,15 @@ function DashboardContent() {
           onOpenProfile={() => setIsProfileModalOpen(true)}
         />
 
+        {serverReset && (
+          <ServerResetBanner
+            onDismiss={() => {
+              clearResetNotice();
+              setServerReset(false);
+            }}
+          />
+        )}
+
         {/* Global Onboarding Banner if zero/low transactions */}
         <div style={{ padding: '0 32px' }}>
           <OnboardingBanner
@@ -336,25 +367,25 @@ function DashboardContent() {
             />
           )}
           {activePage === 'payees' && (
-            <PayeeExplorer onShowToast={showToast} initialPayee={requestedPayee} key={requestedPayee || 'payees'} />
+            <PayeeExplorer onShowToast={showToast} initialPayee={requestedPayee} refreshKey={refreshKey} key={requestedPayee || 'payees'} />
           )}
           {activePage === 'spending' && (
-            <SpendingTimeline onNavigate={setActivePage} />
+            <SpendingTimeline onNavigate={setActivePage} refreshKey={refreshKey} />
           )}
           {activePage === 'channels' && (
             <ChannelBreakdown onShowToast={showToast} refreshKey={refreshKey} />
           )}
           {activePage === 'subscriptions' && (
-            <Subscriptions onShowToast={showToast} />
+            <Subscriptions onShowToast={showToast} refreshKey={refreshKey} />
           )}
           {activePage === 'bills' && (
-            <Bills onShowToast={showToast} />
+            <Bills onShowToast={showToast} refreshKey={refreshKey} />
           )}
           {activePage === 'investments' && (
-            <Investments onShowToast={showToast} />
+            <Investments onShowToast={showToast} refreshKey={refreshKey} />
           )}
           {activePage === 'insights' && (
-            <AiInsights onShowToast={showToast} />
+            <AiInsights onShowToast={showToast} refreshKey={refreshKey} />
           )}
           {activePage === 'chat' && (
             <AiChat onShowToast={showToast} />
@@ -378,6 +409,11 @@ function DashboardContent() {
       <UserProfileModal
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
+        onSettingsChanged={() => {
+          // Counting changed what every total means: reload Home and the open page
+          loadGlobalData(true, true);
+          setRefreshKey((k) => k + 1);
+        }}
       />
 
       {/* Add Transaction Modal */}

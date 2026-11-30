@@ -23,6 +23,7 @@ class TxnTile extends StatelessWidget {
       if (showDay) friendlyDay(item.displayDate),
       if (item.time != null) item.time!,
       item.category,
+      if (item.isCard) 'Credit card',
     ].join(' · ');
 
     return Semantics(

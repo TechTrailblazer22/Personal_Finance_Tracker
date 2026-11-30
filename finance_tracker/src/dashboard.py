@@ -19,14 +19,18 @@ import calendar
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+import logging
 from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from src.cashflow import INVESTMENT_LABELS, flow_kind, investment_kind, user_own_names
+from src.cashflow import INVESTMENT_LABELS, flow_kind, investment_kind, user_counts_cards_at_payment, user_own_names
+from src.dates import fast_day
 from src.db import Bill, Subscription, Transaction, get_instance_id
 from src.parsers.sms_rules import IST
+
+logger = logging.getLogger("finance_tracker.dashboard")
 
 TOP_CATEGORIES = 6
 LARGEST_COUNT = 5
@@ -48,10 +52,7 @@ def _add_months(first_of_month: date, months: int) -> date:
 
 
 def _parse_day(raw: Optional[str]) -> Optional[date]:
-    try:
-        return datetime.strptime((raw or "")[:10], "%Y-%m-%d").date()
-    except ValueError:
-        return None
+    return fast_day(raw)
 
 
 def _month_name(d: date) -> str:
@@ -140,11 +141,12 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
 
     # Names that identify the user themself, so paying yourself is not "spending"
     names = user_own_names(session, user)
+    cards_at_payment = user_counts_cards_at_payment(session, user)
 
     rows = session.execute(
         select(
             Transaction.id, Transaction.date, Transaction.type, Transaction.amount,
-            Transaction.merchant, Transaction.category,
+            Transaction.merchant, Transaction.category, Transaction.is_card,
         )
         .where(Transaction.user_id.in_(user_ids), Transaction.date >= window_start.isoformat())
         .order_by(Transaction.date.desc(), Transaction.id.desc())
@@ -155,7 +157,7 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
     prev_mtd = _Flow()
     trend: dict[str, _Flow] = {_month_key(_add_months(window_start, i)): _Flow() for i in range(TREND_MONTHS)}
     categories: dict[str, list[float]] = defaultdict(lambda: [0.0, 0])
-    excluded = {"transfer": [0.0, 0], "card_payment": [0.0, 0]}
+    excluded = {"transfer": [0.0, 0], "card_payment": [0.0, 0], "card_purchase": [0.0, 0]}
     month_debits: list[Any] = []
     month_credits: list[Any] = []
     recent: list[Any] = []
@@ -163,6 +165,14 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
 
     prev_last_day = calendar.monthrange(prev_month_start.year, prev_month_start.month)[1]
     compare_day = min(today.day, prev_last_day)
+
+    kinds: dict[tuple[Optional[str], Optional[str], bool], Optional[str]] = {}  # one answer per merchant + category + card
+
+    def kind_of(merchant: Optional[str], category: Optional[str], is_card: bool) -> Optional[str]:
+        key = (merchant, category, bool(is_card))
+        if key not in kinds:
+            kinds[key] = flow_kind(merchant, category, names, is_card=bool(is_card), cards_at_payment=cards_at_payment)
+        return kinds[key]
 
     for r in rows:
         day = _parse_day(r.date)
@@ -184,7 +194,7 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
         if r.type not in ("debit", "credit"):
             continue  # bill statements are not money moving
 
-        kind = flow_kind(r.merchant, r.category, names)
+        kind = kind_of(r.merchant, r.category, r.is_card)
         if kind:
             if day >= year_start:
                 excluded[kind][0] += amount
@@ -249,13 +259,9 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
     bills_out.sort(key=lambda x: x["days_left"])
 
     # Subscriptions are derived from the transactions; make sure they are current before reading them
-    try:
-        from src.insights import InsightsEngine
+    from src.insights import refresh_subscriptions_if_needed
 
-        InsightsEngine(session, user_ids=user_ids).detect_subscriptions(reference_date=today)
-        session.commit()
-    except Exception:  # keep the dashboard up; the last saved result is used
-        session.rollback()
+    refresh_subscriptions_if_needed(session, user_ids, today)
 
     subs = session.scalars(select(Subscription).where(Subscription.user_id.in_(user_ids), Subscription.is_active.is_(True))).all()
 
@@ -296,8 +302,8 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
             if a.is_anomaly and len(alerts) < 8:
                 alerts.append({"kind": "spend_spike", "severity": "medium", "title": f"{a.category} spending is up {a.pct_change:.0f}%",
                                "detail": f"₹{a.current_spend:,.2f} so far versus a ₹{a.avg_3m_spend:,.2f} 3-month average."})
-    except Exception:  # an insight failing must never take the dashboard down
-        pass
+    except Exception as exc:  # an insight failing must never take the dashboard down, but it should be visible
+        logger.warning("Spending alerts skipped: %s", type(exc).__name__)
     order = {"high": 0, "medium": 1}
     alerts.sort(key=lambda a: order.get(a["severity"], 2))
 
@@ -356,7 +362,11 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
             "transfers_count": excluded["transfer"][1],
             "card_payments": round(excluded["card_payment"][0], 2),
             "card_payments_count": excluded["card_payment"][1],
+            "card_purchases": round(excluded["card_purchase"][0], 2),
+            "card_purchases_count": excluded["card_purchase"][1],
         },
+        # How credit cards are counted for this user, so the clients can say so next to the numbers
+        "cards_counted": "at_payment" if cards_at_payment else "at_purchase",
         "data": {
             "has_transactions": bool(rows),
             "months_with_data": len(months_seen),

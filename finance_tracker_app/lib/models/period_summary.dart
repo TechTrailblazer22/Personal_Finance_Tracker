@@ -17,7 +17,12 @@ class PeriodSummary {
   final double excludedCredit;
   final int excludedCount;
 
+  /// The user counts credit cards when the bill is paid, so what Home leaves out is card purchases
+  /// (rather than card-bill payments).
+  final bool cardsAtPayment;
+
   const PeriodSummary({
+    this.cardsAtPayment = false,
     this.credit = 0,
     this.debit = 0,
     this.invested = 0,
@@ -38,6 +43,7 @@ class PeriodSummary {
     final out = json['excluded_from_home'];
     final excluded = out is Map ? out : const {};
     return PeriodSummary(
+      cardsAtPayment: json['cards_counted'] == 'at_payment',
       excludedDebit: (excluded['debit'] as num?)?.toDouble() ?? 0,
       excludedCredit: (excluded['credit'] as num?)?.toDouble() ?? 0,
       excludedCount: (excluded['count'] as num?)?.toInt() ?? 0,
@@ -55,6 +61,7 @@ class PeriodSummary {
   int get count => creditCount + debitCount + investedCount;
 
   PeriodSummary operator +(PeriodSummary other) => PeriodSummary(
+        cardsAtPayment: cardsAtPayment || other.cardsAtPayment,
         credit: credit + other.credit,
         debit: debit + other.debit,
         invested: invested + other.invested,

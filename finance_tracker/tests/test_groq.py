@@ -2,11 +2,20 @@ import json
 import os
 from unittest.mock import MagicMock, patch
 
+import pytest
 import requests
 
 from src import groq_client
 from src.llm_fallback import OllamaFallbackParser
 from src.parsers.sms_judge import SmsJudge
+
+
+@pytest.fixture(autouse=True)
+def _groq_awake():
+    # A rate-limit test must not leave Groq resting for the tests that follow
+    groq_client.reset_rest()
+    yield
+    groq_client.reset_rest()
 
 
 def _resp(status=200, content='{"verdict":"debit","amount":799.0,"merchant":"Jio","reason":"receipt"}'):
@@ -30,7 +39,7 @@ def test_request_shape_and_default_model():
     assert call.args[0] == "https://api.groq.com/openai/v1/chat/completions"
     assert call.kwargs["headers"]["Authorization"] == "Bearer gk-secret"
     body = call.kwargs["json"]
-    assert body["model"] == "openai/gpt-oss-safeguard-20b"
+    assert body["model"] == "openai/gpt-oss-20b" and body["reasoning_effort"] == "low"
     assert body["messages"] == [{"role": "system", "content": "rules"}, {"role": "user", "content": "hi"}]
     assert body["response_format"] == {"type": "json_object"} and body["temperature"] == 0
 

@@ -109,6 +109,7 @@ class SmsClassification:
     kind: Optional[str] = None  # movement | mandate | recharge | ipo | sip | cashback | receipt
     template_hash: Optional[str] = None
     time: Optional[str] = None  # HH:MM:SS (IST) the message was delivered
+    is_card: bool = False  # the money moved on a credit card
 
 
 class SmsVerifier:
@@ -271,7 +272,8 @@ class SmsVerifier:
         snippet = raw[:60]
 
         def rejected(reason: str, used_llm: bool = False) -> SmsClassification:
-            logger.info("Rejected SMS [%s]: %s", reason, snippet)
+            # The reason and the message shape only: the text of a bank message is financial data and stays out of logs
+            logger.info("Rejected SMS [%s] shape=%s", reason, th[:8])
             return SmsClassification(
                 accepted=False, rejection_reason=reason, used_llm=used_llm, raw_snippet=snippet, template_hash=th
             )
@@ -304,6 +306,7 @@ class SmsVerifier:
             kind=res.kind,
             template_hash=th,
             time=sms_rules.delivery_time_ist(received_at),
+            is_card=res.is_card,
         )
 
     def _resolve_ambiguous(
@@ -338,4 +341,5 @@ class SmsVerifier:
             upi_ref=sms_rules.extract_ref(raw),
             kind="llm",
             confidence="medium",
+            is_card=judged.verdict in ("debit", "credit") and sms_rules.is_credit_card_message(raw, sender),
         ), True

@@ -27,7 +27,7 @@ import requests
 
 from src.groq_client import groq_complete, groq_key
 from src.llm_fallback import ollama_headers
-from src.parsers.sms_rules import NUM, mask_for_llm
+from src.parsers.sms_rules import amount_appears_in, mask_for_llm
 
 logger = logging.getLogger("finance_tracker.parsers.sms_judge")
 
@@ -71,7 +71,6 @@ FEW_SHOT: list[tuple[str, dict[str, Any]]] = [
 ]
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.MULTILINE)
-_NUM_RE = re.compile(NUM)
 
 
 @dataclass
@@ -117,8 +116,7 @@ def parse_and_validate(raw: str, original_text: str) -> Optional[JudgeVerdict]:
         amount = float(data.get("amount"))
     except (TypeError, ValueError):
         return JudgeVerdict("not_transaction", reason="llm_gave_no_amount")
-    present = {round(float(m.group(1).replace(",", "")), 2) for m in _NUM_RE.finditer(original_text)}
-    if round(amount, 2) not in present:
+    if not amount_appears_in(original_text, amount):
         return JudgeVerdict("not_transaction", reason="llm_amount_not_in_message")
 
     merchant = data.get("merchant")

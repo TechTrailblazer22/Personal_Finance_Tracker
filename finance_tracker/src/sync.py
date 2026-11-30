@@ -1,7 +1,7 @@
 """Sync script connecting Gmail fetching, parsing pipeline, and SQLite storage.
 
 Fetches financial emails from Gmail, passes them through the modular parser registry
-and Ollama fallback, applies keyword categorization and deduplication, and stores
+and LLM fallback, applies keyword categorization and deduplication, and stores
 the extracted financial transaction records into local SQLite tables.
 
 PRIVACY:
@@ -46,7 +46,7 @@ def run_sync(
     Args:
         max_emails: Max emails to fetch from Gmail.
         dry_run: If True, does not update Gmail sync state or commit DB changes.
-        enable_llm_fallback: Whether to use local Ollama fallback for unmatched emails.
+        enable_llm_fallback: Whether to use the LLM fallback (Groq or Ollama) for unmatched emails.
         ollama_model: Specific Ollama model name.
         reset_state: If True, resets sync state to force fresh backfill.
         user_id: Account the extracted records are attached to.
@@ -207,7 +207,7 @@ def main() -> None:
     parser.add_argument(
         "--no-llm",
         action="store_true",
-        help="Disable Ollama local LLM fallback",
+        help="Disable the LLM fallback",
     )
     parser.add_argument(
         "--ollama-model",

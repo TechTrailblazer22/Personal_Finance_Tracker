@@ -5,7 +5,7 @@ Calculates:
 2. Recurring charge / subscription detection with price hike alerts.
 3. Upcoming bills due in the next 7 days.
 4. Investment summary (SIP count, amounts, failed/missed SIPs, FD maturities).
-5. Plain-language weekly financial summary via template or local Ollama LLM.
+5. Plain-language weekly financial summary via template or the configured LLM (Groq / Ollama).
 """
 
 from __future__ import annotations
@@ -13,18 +13,86 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta, timezone
+import hashlib
 import json
 import logging
+import threading
+import time
 from typing import Any, Optional
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from src.cashflow import flow_kind
-from src.db import Bill, Investment, Subscription, Transaction, get_engine, get_session_factory
-from src.llm_fallback import OllamaFallbackParser
+from src.dates import fast_day, today_ist
+from src.db import Bill, Investment, Subscription, Transaction, get_engine, get_instance_id, get_session_factory
+from src.llm_fallback import LlmFallbackParser
 
 logger = logging.getLogger("finance_tracker.insights")
+
+
+# Detection reads a user's whole debit history, so it is redone only when that history changed (a new or
+# removed debit), the day changed, or ten minutes passed (a category edit can change the verdict).
+_REFRESH_EVERY_SECONDS = 600
+_last_refresh: dict[tuple[str, ...], tuple[Any, ...]] = {}
+
+
+# The narrative is written by an LLM from a handful of weekly totals, so the same totals give the same text.
+# It is kept per user for a few hours (keyed by a hash of the exact prompt, so new transactions refresh it)
+# instead of asking the model on every page load.
+_SUMMARY_TTL_SECONDS = 6 * 3600
+_SUMMARY_CACHE_MAX = 256
+_summary_cache: dict[str, tuple[float, str]] = {}
+_summary_lock = threading.Lock()
+
+
+def _summary_key(user_ids: Optional[list[str]], prompt: str) -> str:
+    owner = ",".join(sorted(user_ids)) if user_ids is not None else "*"
+    return hashlib.sha256(f"{owner}\n{prompt}".encode("utf-8")).hexdigest()
+
+
+def _cached_summary(key: str) -> Optional[str]:
+    with _summary_lock:
+        hit = _summary_cache.get(key)
+        if hit and time.monotonic() - hit[0] < _SUMMARY_TTL_SECONDS:
+            return hit[1]
+        _summary_cache.pop(key, None)
+        return None
+
+
+def _store_summary(key: str, text: str) -> None:
+    with _summary_lock:
+        if len(_summary_cache) >= _SUMMARY_CACHE_MAX:
+            _summary_cache.pop(min(_summary_cache, key=lambda k: _summary_cache[k][0]), None)
+        _summary_cache[key] = (time.monotonic(), text)
+
+
+def refresh_subscriptions_if_needed(session: Session, user_ids: list[str], today: Optional[date] = None) -> bool:
+    """Bring the saved subscriptions up to date with the user's debits. Returns True when it recomputed.
+
+    Never raises: a failure is logged and the previously saved subscriptions are used.
+    """
+    import time as _time
+
+    key = tuple(sorted(user_ids))
+    try:
+        count, newest = session.execute(
+            select(func.count(Transaction.id), func.max(Transaction.id)).where(
+                Transaction.user_id.in_(user_ids), Transaction.type == "debit"
+            )
+        ).one()
+        today = today or today_ist()
+        stamp = (get_instance_id(session), count, newest, today.isoformat(), int(_time.time() // _REFRESH_EVERY_SECONDS))
+        if _last_refresh.get(key) == stamp:
+            return False
+        InsightsEngine(session, user_ids=user_ids).detect_subscriptions(reference_date=today)
+        session.commit()
+        _last_refresh[key] = stamp
+        return True
+    except Exception as exc:
+        session.rollback()
+        logger.warning("Subscription detection failed: %s", type(exc).__name__)
+        return False
 
 
 @dataclass
@@ -128,7 +196,7 @@ class InsightsEngine:
             List of CategorySpend objects with anomaly flags.
         """
         if not target_month:
-            target_month = datetime.now(timezone.utc).strftime("%Y-%m")
+            target_month = today_ist().strftime("%Y-%m")
 
         target_year, target_m = map(int, target_month.split("-"))
 
@@ -240,19 +308,24 @@ class InsightsEngine:
         Returns:
             List of SubscriptionInsight objects.
         """
-        today = reference_date or datetime.now(timezone.utc).date()
+        today = reference_date or today_ist()
         session = self._get_session()
         try:
             # Only real charges: statements ("bill"), investments, transfers and card payments are not subscriptions
-            stmt = select(Transaction).where(Transaction.type == "debit").order_by(Transaction.merchant, Transaction.date.asc())
+            # Plain columns, not ORM objects: this reads every debit a user has ever made
+            stmt = select(
+                Transaction.user_id, Transaction.merchant, Transaction.date, Transaction.amount, Transaction.category
+            ).where(Transaction.type == "debit")
             stmt = self._scope(stmt, Transaction)
 
-            txns = list(session.scalars(stmt).all())
-
             # Grouped per owner so one user's charges never become another user's subscription
-            by_merchant: dict[tuple[str, str], list[Transaction]] = defaultdict(list)
-            for t in txns:
-                if flow_kind(t.merchant, t.category) is not None:
+            by_merchant: dict[tuple[str, str], list[Any]] = defaultdict(list)
+            skip: dict[tuple[Optional[str], Optional[str]], bool] = {}
+            for t in session.execute(stmt):
+                pair = (t.merchant, t.category)
+                if pair not in skip:
+                    skip[pair] = flow_kind(t.merchant, t.category) is not None
+                if skip[pair]:
                     continue
                 norm_m = t.merchant.strip().title()
                 by_merchant[(t.user_id or "default_user", norm_m)].append(t)
@@ -268,11 +341,10 @@ class InsightsEngine:
 
                 parsed_records = []
                 for t in m_txns:
-                    try:
-                        d = datetime.strptime(t.date[:10], "%Y-%m-%d").date()
-                        parsed_records.append((d, float(t.amount)))
-                    except Exception:
-                        continue
+                    d = fast_day(t.date)
+                    if d is None:
+                        continue  # an unreadable date cannot take part in a rhythm
+                    parsed_records.append((d, float(t.amount)))
                 parsed_records.sort(key=lambda x: x[0])
                 if len(parsed_records) < 2:
                     continue
@@ -388,7 +460,7 @@ class InsightsEngine:
         Returns:
             List of BillInsight objects sorted by earliest due date.
         """
-        ref_dt = reference_date or datetime.now(timezone.utc).date()
+        ref_dt = reference_date or today_ist()
         cutoff_dt = ref_dt + timedelta(days=days_ahead)
 
         session = self._get_session()
@@ -402,9 +474,9 @@ class InsightsEngine:
             upcoming_list: list[BillInsight] = []
 
             for b in bills:
-                try:
-                    due_d = datetime.strptime(b.due_date[:10], "%Y-%m-%d").date()
-                except Exception:
+                due_d = fast_day(b.due_date)
+                if due_d is None:
+                    logger.warning("Bill id=%s has an unreadable due date and was skipped", b.id)
                     continue
 
                 days_until = (due_d - ref_dt).days
@@ -523,26 +595,29 @@ class InsightsEngine:
     ) -> str:
         """Generate a concise plain-language summary of recent financial activity.
 
-        Uses local Ollama LLM if available; otherwise falls back to dynamic templates.
+        Uses the configured LLM (Groq or Ollama) if available, remembering its text for a few hours;
+        otherwise falls back to dynamic templates.
 
         Args:
-            use_llm: Whether to attempt local LLM synthesis.
+            use_llm: Whether to attempt LLM synthesis.
             reference_date: End date for the 7-day window (defaults to today).
 
         Returns:
             A clean multi-sentence narrative summary of financial health.
         """
-        ref_dt = reference_date or datetime.now(timezone.utc).date()
+        ref_dt = reference_date or today_ist()
         week_ago_dt = ref_dt - timedelta(days=7)
         week_ago_str = week_ago_dt.isoformat()
-        ref_str = ref_dt.isoformat()
+        # Rows carry a time ("2026-10-27T00:59:48") when a notification made them, which sorts AFTER the bare day,
+        # so the window ends before the next day instead of at the end of this one
+        ref_end_str = (ref_dt + timedelta(days=1)).isoformat()
 
         session = self._get_session()
         try:
             # Query transactions in the last 7 days
             stmt = select(Transaction).where(
                 Transaction.date >= week_ago_str,
-                Transaction.date <= ref_str,
+                Transaction.date < ref_end_str,
             )
             stmt = self._scope(stmt, Transaction)
             weekly_txns = list(session.scalars(stmt).all())
@@ -566,26 +641,31 @@ class InsightsEngine:
             subs = self.detect_subscriptions()
             hike_subs = [s for s in subs if s.price_hike_detected and s.is_active]
 
-            # 1. Try Local Ollama LLM if requested
+            # 1. Try the LLM if requested (the same totals reuse the text written earlier)
             if use_llm:
-                llm = OllamaFallbackParser()
+                prompt = (
+                    "You are an expert personal financial advisor in India. "
+                    "Summarize the user's weekly financial activity in 3-4 concise, helpful sentences. "
+                    "Use INR (Rs.) format. Mention total outflow, highest spending category, and any upcoming bills.\n\n"
+                    f"Weekly Metrics:\n"
+                    f"- Total Expenses: Rs. {total_outflow:,.2f}\n"
+                    f"- Total Income: Rs. {total_inflow:,.2f}\n"
+                    f"- Transaction Count: {len(weekly_txns)}\n"
+                    f"- Top Expense Category: {top_cat[0]} (Rs. {top_cat[1]:,.2f})\n"
+                    f"- Upcoming Bills in next 7 days: {len(upcoming_bills)} bills totaling Rs. {total_bills_due:,.2f}\n"
+                    f"- Price Hikes Detected: {len(hike_subs)}\n\n"
+                    "Provide a natural, polished summary without preamble."
+                )
+                cache_key = _summary_key(self.user_ids, prompt)
+                cached = _cached_summary(cache_key)
+                if cached:
+                    return cached
+                llm = LlmFallbackParser()
                 if llm.is_available():
-                    prompt = (
-                        "You are an expert personal financial advisor in India. "
-                        "Summarize the user's weekly financial activity in 3-4 concise, helpful sentences. "
-                        "Use INR (Rs.) format. Mention total outflow, highest spending category, and any upcoming bills.\n\n"
-                        f"Weekly Metrics:\n"
-                        f"- Total Expenses: Rs. {total_outflow:,.2f}\n"
-                        f"- Total Income: Rs. {total_inflow:,.2f}\n"
-                        f"- Transaction Count: {len(weekly_txns)}\n"
-                        f"- Top Expense Category: {top_cat[0]} (Rs. {top_cat[1]:,.2f})\n"
-                        f"- Upcoming Bills in next 7 days: {len(upcoming_bills)} bills totaling Rs. {total_bills_due:,.2f}\n"
-                        f"- Price Hikes Detected: {len(hike_subs)}\n\n"
-                        "Provide a natural, polished summary without preamble."
-                    )
                     try:
                         summary_text = (llm.generate(prompt, timeout=25) or "").strip()
                         if summary_text:
+                            _store_summary(cache_key, summary_text)
                             return summary_text
                     except Exception as e:
                         logger.debug("LLM weekly summary generation skipped: %s", type(e).__name__)
@@ -594,10 +674,16 @@ class InsightsEngine:
             parts: list[str] = []
 
             if weekly_txns:
-                parts.append(
-                    f"Over the past 7 days, you spent a total of Rs. {total_outflow:,.2f} across "
-                    f"{len(weekly_txns)} transactions."
-                )
+                payments = sum(1 for t in weekly_txns if t.type in ("debit", "bill"))
+                if payments:
+                    parts.append(
+                        f"Over the past 7 days, you spent a total of Rs. {total_outflow:,.2f} across "
+                        f"{payments} payment{'s' if payments != 1 else ''}."
+                    )
+                else:
+                    parts.append("You made no payments in the past 7 days.")
+                if total_inflow > 0:
+                    parts.append(f"You received Rs. {total_inflow:,.2f}.")
                 if top_cat[1] > 0:
                     parts.append(f"Your highest spending category was {top_cat[0]} at Rs. {top_cat[1]:,.2f}.")
             else:

@@ -6,7 +6,8 @@ Raw transaction rows mix several things that must not be added together:
 * **own-account transfers** (money moved between the user's own accounts or wallets): not spending
   and not income;
 * **credit-card bill payments**: the card purchases they settle are already recorded as spending,
-  so counting the payment as well would count the same money twice;
+  so counting the payment as well would count the same money twice. A user may choose the opposite
+  (count cards when the bill is paid): then the card purchases are left out and the payment counts;
 * **investments** (SIPs, IPO applications): money moved into assets, tracked separately;
 * **bill statements** (type "bill", parsed from emails): a liability notice, not money leaving.
 
@@ -63,10 +64,34 @@ def user_own_names(session, user: dict) -> set[str]:
     return own_names(user.get("name"), db_user.name if db_user else None)
 
 
-def flow_kind(merchant: Optional[str], category: Optional[str], user_names: Iterable[str] = ()) -> Optional[str]:
-    """'transfer', 'card_payment', or None when the row is real spending / income."""
+def user_counts_cards_at_payment(session, user: dict) -> bool:
+    """Whether this user counts credit-card spending when the bill is paid rather than when the card is used."""
+    from sqlalchemy import select
+
+    from src.db import User
+
+    db_user = session.scalar(select(User).where(User.auth0_id == user.get("sub", "")))
+    return bool(db_user and db_user.count_cards_at_payment)
+
+
+def flow_kind(
+    merchant: Optional[str],
+    category: Optional[str],
+    user_names: Iterable[str] = (),
+    is_card: bool = False,
+    cards_at_payment: bool = False,
+) -> Optional[str]:
+    """'transfer', 'card_payment', 'card_purchase', or None when the row is real spending / income.
+
+    By default a card purchase counts when it happens and the bill payment is left out (it would count the same
+    money twice). With [cards_at_payment] it is the other way round: card purchases are left out, and the bill
+    payment, being an ordinary bank debit, counts in the month it is paid.
+    """
     if (category or "").strip().lower() == TRANSFER_CATEGORY.lower():
         return "transfer"
+
+    if cards_at_payment and is_card:
+        return "card_purchase"
 
     text = (merchant or "").strip()
     if not text:
@@ -75,7 +100,7 @@ def flow_kind(merchant: Optional[str], category: Optional[str], user_names: Iter
         return "transfer"
     if _WALLET_TOPUP_RE.search(text):
         return "transfer"
-    if _CARD_PAYMENT_RE.search(text):
+    if _CARD_PAYMENT_RE.search(text) and not cards_at_payment:
         return "card_payment"
     return None
 

@@ -12,7 +12,7 @@ import re
 from typing import Optional
 import yaml
 
-from src.llm_fallback import OllamaFallbackParser
+from src.llm_fallback import LlmFallbackParser
 from src.models import TransactionRecord
 from src.parsers.notifications.base import BaseNotificationParser
 from src.parsers.notifications.generic_bank import GenericBankNotificationParser
@@ -37,7 +37,7 @@ class NotificationParserRegistry:
         self.otp_keywords: list[str] = []
         self.ignore_keywords: list[str] = []
         self.parsers: list[BaseNotificationParser] = []
-        self.ollama_fallback = OllamaFallbackParser()
+        self.llm_fallback = LlmFallbackParser()
         self.sms_verifier = SmsVerifier()
 
         # Load allowlists and filter configurations
@@ -154,7 +154,7 @@ class NotificationParserRegistry:
         posted_at_ms: int,
         notification_hash: str,
     ) -> tuple[Optional[TransactionRecord], str]:
-        """Dispatch notification to appropriate parser, falling back to Ollama LLM.
+        """Dispatch notification to appropriate parser, falling back to the LLM.
 
         Returns:
             Tuple of (TransactionRecord or None, parser_name_used).
@@ -182,10 +182,10 @@ class NotificationParserRegistry:
                 except Exception as e:
                     logger.warning("Parser %s raised error: %s", parser.__class__.__name__, e)
 
-        # 2. Local LLM Ollama Fallback if regex parsers didn't match
+        # 2. LLM fallback if regex parsers didn't match
         posted_iso = BaseNotificationParser.epoch_ms_to_iso(posted_at_ms)
         try:
-            llm_record = self.ollama_fallback.parse_notification(
+            llm_record = self.llm_fallback.parse_notification(
                 package_name=package_name,
                 title=title,
                 text=text,
@@ -194,13 +194,13 @@ class NotificationParserRegistry:
             )
             if llm_record:
                 logger.info(
-                    "Parsed notification using Ollama fallback: %s ₹%.2f from '%s' [confidence=low]",
+                    "Parsed notification using LLM fallback: %s ₹%.2f from '%s' [confidence=low]",
                     llm_record.type.upper(),
                     llm_record.amount,
                     llm_record.merchant,
                 )
-                return llm_record, "OllamaFallbackNotificationParser"
+                return llm_record, "LlmFallbackNotificationParser"
         except Exception as e:
-            logger.debug("Ollama fallback unavailable or failed: %s", e)
+            logger.debug("LLM fallback unavailable or failed: %s", e)
 
         return None, "none"

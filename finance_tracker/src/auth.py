@@ -93,27 +93,63 @@ def is_production() -> bool:
     """True when running with ENV=production (credentials are then always required)."""
     return os.getenv("ENV", "development").strip().lower() == "production"
 
+# PBKDF2-HMAC-SHA256 work factor for new hashes. Older hashes (100,000 rounds, "salt:hash") still verify and
+# are upgraded the next time their owner signs in. Raise this as hardware gets faster.
+PBKDF2_ROUNDS = 310_000
+MIN_PASSWORD_LENGTH = 8
+
+
 def hash_password(password: str) -> str:
-    """Hash password using PBKDF2-HMAC-SHA256 with 16-byte random salt."""
+    """Hash a password: 'pbkdf2_sha256$rounds$salt$hash' with a 16-byte random salt."""
     salt = os.urandom(16)
-    kdf = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
-    return f"{salt.hex()}:{kdf.hex()}"
+    kdf = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ROUNDS)
+    return f"pbkdf2_sha256${PBKDF2_ROUNDS}${salt.hex()}${kdf.hex()}"
+
+
+def _parse_hash(stored: str) -> Optional[tuple[int, bytes, str]]:
+    if stored.startswith("pbkdf2_sha256$"):
+        _, rounds, salt_hex, key_hex = stored.split("$", 3)
+        return int(rounds), bytes.fromhex(salt_hex), key_hex
+    if ":" in stored:  # the original format
+        salt_hex, key_hex = stored.split(":", 1)
+        return 100_000, bytes.fromhex(salt_hex), key_hex
+    return None
+
 
 def verify_password(stored_password_hash: Optional[str], provided_password: str) -> bool:
-    """Verify password against stored salt:hash string in constant time."""
-    if not stored_password_hash or ":" not in stored_password_hash:
+    """Verify a password against a stored hash in constant time."""
+    if not stored_password_hash:
         return False
     try:
-        salt_hex, key_hex = stored_password_hash.split(":", 1)
-        salt = bytes.fromhex(salt_hex)
-        kdf = hashlib.pbkdf2_hmac("sha256", provided_password.encode("utf-8"), salt, 100_000)
+        parsed = _parse_hash(stored_password_hash)
+        if parsed is None:
+            return False
+        rounds, salt, key_hex = parsed
+        kdf = hashlib.pbkdf2_hmac("sha256", provided_password.encode("utf-8"), salt, rounds)
         return secrets.compare_digest(kdf.hex(), key_hex)
     except Exception:
         return False
 
+
+def password_needs_upgrade(stored_password_hash: Optional[str]) -> bool:
+    """True for a valid hash made with fewer rounds than today's setting."""
+    try:
+        parsed = _parse_hash(stored_password_hash or "")
+    except Exception:
+        return False
+    return parsed is not None and parsed[0] < PBKDF2_ROUNDS
+
+
+# Hashing a made-up password for an unknown email, so "no such account" takes as long as "wrong password"
+_DUMMY_HASH = hash_password("not-a-real-password")
+
+
+def burn_password_time() -> None:
+    verify_password(_DUMMY_HASH, "x")
+
 def create_access_token(user_data: dict[str, Any], expires_delta: Optional[timedelta] = None) -> str:
     """Generate signed HS256 JWT access token."""
-    to_encode = user_data.copy()
+    to_encode = {k: v for k, v in user_data.items() if v is not None}
     expire = datetime.now(timezone.utc) + (expires_delta or timedelta(days=30))
     to_encode.update({"exp": expire, "iat": datetime.now(timezone.utc)})
     return jwt.encode(to_encode, JWT_SECRET, algorithm=JWT_ALGORITHM)
@@ -229,6 +265,7 @@ def decode_user_payload(token: str) -> dict[str, Any]:
                 "name": name,
                 "picture": local_payload.get("picture"),
                 "provider": local_payload.get("provider", "local"),
+                "native": True,  # signed by this server, so it carries a session epoch to check
                 "raw": local_payload,
             }
     except jwt.ExpiredSignatureError:
@@ -243,12 +280,12 @@ def decode_user_payload(token: str) -> dict[str, Any]:
         logger.debug("HS256 local token decode failed: %s", e)
 
 
-    # 2. Check Demo Tokens
+    # 2. Check Demo Tokens (development only: in production they would be a shared, password-free account)
     # "default_user" is an internal identity, never a bearer credential
-    if clean_token in DEMO_USERS and clean_token != "default_user":
+    if not is_production() and clean_token in DEMO_USERS and clean_token != "default_user":
         return DEMO_USERS[clean_token]
-    
-    if clean_token.startswith("demo-"):
+
+    if not is_production() and clean_token.startswith("demo-"):
         # Generic demo token parsing
         provider = "google-oauth2" if "google" in clean_token else "windowslive" if "microsoft" in clean_token else "auth0"
         return {
@@ -317,6 +354,7 @@ def decode_verified_token(token: str) -> dict[str, Any]:
     try:
         payload = jwt.decode(clean, JWT_SECRET, algorithms=[JWT_ALGORITHM], options={"require": ["exp"]})
         if payload.get("sub"):
+            _check_epoch_for_sub(payload)
             return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(
@@ -337,6 +375,20 @@ def decode_verified_token(token: str) -> dict[str, Any]:
         detail="Invalid or unauthorized token",
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def _check_epoch_for_sub(payload: dict[str, Any]) -> None:
+    """Same revocation rule for the phone's upload token, which has no database session of its own."""
+    from sqlalchemy import select
+
+    from src.db import User
+
+    try:
+        with _get_session_factory()() as s:
+            row = s.scalar(select(User).where(User.auth0_id == payload["sub"]))
+    except Exception:
+        return  # cannot check: do not lock a user out because of a database hiccup
+    _reject_if_session_revoked({"native": True, "raw": payload}, row)
 
 
 def get_current_user(
@@ -365,7 +417,7 @@ def get_current_user(
     # Sync user with database
     try:
         with _get_session_factory()() as db_session:
-            get_or_create_user(
+            user_row = get_or_create_user(
                 session=db_session,
                 auth0_id=user_payload["sub"],
                 email=user_payload.get("email"),
@@ -373,10 +425,26 @@ def get_current_user(
                 picture=user_payload.get("picture"),
                 provider=user_payload.get("provider"),
             )
+            _reject_if_session_revoked(user_payload, user_row)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning("Could not sync user to database: %s", e)
 
     return user_payload
+
+
+def _reject_if_session_revoked(payload: dict[str, Any], user_row: Any) -> None:
+    """A token signed before the account's last password reset is no longer valid."""
+    if not payload.get("native") or user_row is None:
+        return
+    issued_epoch = int((payload.get("raw") or {}).get("se", 0) or 0)
+    if issued_epoch != int(getattr(user_row, "session_epoch", 0) or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your session has ended because the password was changed. Please sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 def get_optional_user(

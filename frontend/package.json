@@ -7,11 +7,10 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "node --test src/utils/latestRequest.test.js src/utils/payeePeriod.test.js src/utils/money.test.js src/utils/searchFilters.test.js src/utils/billStatus.test.js",
+    "test": "node --test src/utils/latestRequest.test.js src/utils/payeePeriod.test.js src/utils/money.test.js src/utils/searchFilters.test.js src/utils/billStatus.test.js src/utils/resetLink.test.js src/utils/websiteSync.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@auth0/auth0-react": "^2.28.2",
     "lucide-react": "^1.55.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"

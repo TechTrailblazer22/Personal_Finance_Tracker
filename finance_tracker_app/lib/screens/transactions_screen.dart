@@ -99,6 +99,11 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
           final problem = await _controller!.changeCategory(item, category);
           _toast(problem ?? 'Category changed to $category');
         },
+        onCard: (isCard) async {
+          Navigator.of(ctx).pop();
+          final problem = await _controller!.setCard(item, isCard);
+          _toast(problem ?? (isCard ? 'Marked as a credit-card purchase' : 'Marked as not a credit-card purchase'));
+        },
         onSeePayee: () {
           Navigator.of(ctx).pop();
           _openPayee(item.merchant);
@@ -349,6 +354,7 @@ class _DetailsSheet extends StatelessWidget {
     required this.item,
     required this.categories,
     required this.onCategory,
+    required this.onCard,
     required this.onNotATransaction,
     required this.onSeePayee,
   });
@@ -356,6 +362,7 @@ class _DetailsSheet extends StatelessWidget {
   final TxnItem item;
   final List<String> categories;
   final void Function(String category) onCategory;
+  final void Function(bool isCard) onCard;
   final VoidCallback onNotATransaction;
   final VoidCallback onSeePayee;
 
@@ -405,7 +412,19 @@ class _DetailsSheet extends StatelessWidget {
                   ),
               ],
             ),
-            const SizedBox(height: 20),
+            if (item.type == 'debit' || item.type == 'credit') ...[
+              const SizedBox(height: 8),
+              SwitchListTile(
+                key: const Key('card_switch'),
+                contentPadding: EdgeInsets.zero,
+                secondary: const Icon(Icons.credit_card_outlined),
+                title: const Text('Made on a credit card'),
+                subtitle: const Text('If you count cards when the bill is paid, this is left out of your spending'),
+                value: item.isCard,
+                onChanged: onCard,
+              ),
+            ],
+            const SizedBox(height: 12),
             FilledButton.tonalIcon(
               key: const Key('see_payee'),
               onPressed: onSeePayee,

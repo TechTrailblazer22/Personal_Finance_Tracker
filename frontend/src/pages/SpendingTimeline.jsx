@@ -4,6 +4,7 @@ import {
   BarChart2, ChevronRight, RefreshCw,
 } from 'lucide-react';
 import { api } from '../api';
+import { useRefreshOn } from '../hooks/useRefreshOn';
 import { useCountUp } from '../hooks/useCountUp';
 
 const INR = (v) => {
@@ -123,16 +124,16 @@ const PeriodTable = ({ data, activeRow, onRowClick }) => {
   );
 };
 
-export default function SpendingTimeline({ onNavigate }) {
+export default function SpendingTimeline({ onNavigate, refreshKey }) {
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('monthly');
   const [activeRow, setActiveRow] = useState(null);
   const [error, setError] = useState(null);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (silent = false) => {
     try {
-      setIsLoading(true);
+      if (silent !== true) setIsLoading(true);
       setError(null);
       const result = await api.getSpendingTimeline();
       setData(result);
@@ -144,6 +145,7 @@ export default function SpendingTimeline({ onNavigate }) {
   }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
+  useRefreshOn(refreshKey, () => loadData(true));
 
   const summary = data?.summary || {};
   const animSpend = useCountUp(summary.all_time_spend || 0, 900, 0);
@@ -265,7 +267,7 @@ export default function SpendingTimeline({ onNavigate }) {
         <strong style={{ color: '#94a3b8' }}>&#128161; How to import past transactions:</strong><br />
         1. <strong style={{ color: '#e2e8f0' }}>Bank Statement Upload</strong> — Go to Transactions &gt; Upload Statement (CSV/PDF from HDFC, SBI, ICICI, Axis).<br />
         2. <strong style={{ color: '#e2e8f0' }}>Add Manually</strong> — Use "Add Transaction" in the sidebar for cash or missed transactions.<br />
-        3. <strong style={{ color: '#e2e8f0' }}>Android SMS Import</strong> — The mobile app can scan your past SMS bank alerts (coming soon).
+        3. <strong style={{ color: '#e2e8f0' }}>Android SMS Import</strong> — Install the Android app and sign in with this account: it reads your bank SMS alerts and sends them here.
       </div>
     </div>
   );

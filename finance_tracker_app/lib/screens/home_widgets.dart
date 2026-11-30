@@ -561,12 +561,21 @@ class HowCalculatedCard extends StatelessWidget {
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [
           point('Credit, debit and net', 'count real money movement only. Net = credit − debit. "This month" and "Year to date" run up to today (Indian time); rows dated in the future are ignored.'),
-          point(
-            'Not counted as spending or income:',
-            'transfers between your own accounts or wallets, and credit-card bill payments (the card purchases they settle are already counted).'
-            '${ex.total > 0 ? ' This year that is ${formatInr(ex.total)} (${ex.transfersCount} transfer${ex.transfersCount == 1 ? '' : 's'} ${formatInr(ex.transfers)}, ${ex.cardPaymentsCount} card payment${ex.cardPaymentsCount == 1 ? '' : 's'} ${formatInr(ex.cardPayments)}).' : ''}'
-            ' If a transfer is miscounted, change its category to "Transfers".',
-          ),
+          if (data.cardsAtPayment)
+            point(
+              'Not counted as spending or income:',
+              'transfers between your own accounts or wallets, and purchases made on a credit card. You chose to count cards when the bill is paid, '
+              'so the bank debit that pays the card counts in the month it happens.'
+              '${ex.total > 0 ? ' This year that is ${formatInr(ex.total)} (${ex.transfersCount} transfer${ex.transfersCount == 1 ? '' : 's'} ${formatInr(ex.transfers)}, ${ex.cardPurchasesCount} card purchase${ex.cardPurchasesCount == 1 ? '' : 's'} ${formatInr(ex.cardPurchases)}).' : ''}'
+              ' If a payment was made on a credit card but is not marked as one, open it in Transactions and switch on "Made on a credit card". You can change this in More.',
+            )
+          else
+            point(
+              'Not counted as spending or income:',
+              'transfers between your own accounts or wallets, and credit-card bill payments (the card purchases they settle are already counted).'
+              '${ex.total > 0 ? ' This year that is ${formatInr(ex.total)} (${ex.transfersCount} transfer${ex.transfersCount == 1 ? '' : 's'} ${formatInr(ex.transfers)}, ${ex.cardPaymentsCount} card payment${ex.cardPaymentsCount == 1 ? '' : 's'} ${formatInr(ex.cardPayments)}).' : ''}'
+              ' If a transfer is miscounted, change its category to "Transfers".',
+            ),
           point('Investments', '(SIPs, mutual funds, IPO applications) are shown separately and never reduce net. SIP vs IPO is read from the payee name.'),
           point('Bank statements', 'parsed from email are bills, not money leaving, so they are not in debit.'),
           point('Versus last month', 'compares the same number of days of each month (${data.month.versusLast.basis}).'),

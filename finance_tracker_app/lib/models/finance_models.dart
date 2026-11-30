@@ -24,7 +24,36 @@ class SessionUser {
 class AuthResult {
   final String token;
   final SessionUser user;
-  const AuthResult(this.token, this.user);
+
+  /// Google sign-in took over an account whose password could not be trusted (it was never verified):
+  /// the person should set a new one with "Forgot password" if they want to use it again.
+  final bool passwordRemoved;
+
+  const AuthResult(this.token, this.user, {this.passwordRemoved = false});
+}
+
+/// What the server offers at sign-in (never a secret).
+class AuthConfig {
+  final bool googleEnabled;
+
+  /// The web OAuth client id; the app passes it to Google as the server client id to get an ID token.
+  final String googleClientId;
+  final bool passwordResetAvailable;
+  final int minPasswordLength;
+
+  const AuthConfig({
+    this.googleEnabled = false,
+    this.googleClientId = '',
+    this.passwordResetAvailable = true,
+    this.minPasswordLength = 8,
+  });
+
+  factory AuthConfig.fromJson(Map<String, dynamic> j) => AuthConfig(
+        googleEnabled: j['googleEnabled'] == true && (j['googleClientId'] ?? '').toString().isNotEmpty,
+        googleClientId: (j['googleClientId'] ?? '').toString(),
+        passwordResetAvailable: j['passwordResetAvailable'] != false,
+        minPasswordLength: (j['minPasswordLength'] as num?)?.toInt() ?? 8,
+      );
 }
 
 /// One row of the transaction ledger.
@@ -41,6 +70,9 @@ class TxnItem {
   final String sourceBadge;
   final String upiRef;
 
+  /// Made on a credit card. When the user counts cards at bill payment, such rows are left out of spending.
+  final bool isCard;
+
   const TxnItem({
     required this.id,
     required this.date,
@@ -53,6 +85,7 @@ class TxnItem {
     required this.accountLast4,
     required this.sourceBadge,
     required this.upiRef,
+    this.isCard = false,
   });
 
   bool get isCredit => type == 'credit';
@@ -69,9 +102,14 @@ class TxnItem {
         accountLast4: (j['account_last4'] ?? '----').toString(),
         sourceBadge: (j['source_badge'] ?? '').toString(),
         upiRef: (j['upi_ref'] ?? '----').toString(),
+        isCard: j['is_card'] == true,
       );
 
-  TxnItem withCategory(String category) => TxnItem(
+  TxnItem withCategory(String category) => _copy(category: category, isCard: isCard);
+
+  TxnItem withCard(bool isCard) => _copy(category: category, isCard: isCard);
+
+  TxnItem _copy({required String category, required bool isCard}) => TxnItem(
         id: id,
         date: date,
         displayDate: displayDate,
@@ -83,6 +121,7 @@ class TxnItem {
         accountLast4: accountLast4,
         sourceBadge: sourceBadge,
         upiRef: upiRef,
+        isCard: isCard,
       );
 }
 

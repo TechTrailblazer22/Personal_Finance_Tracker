@@ -117,6 +117,8 @@ void main() {
       final opened = <Uri>[];
       await pumpMore(tester, opened: opened);
       await tester.scrollUntilVisible(find.byKey(const Key('open_dashboard_more')), 200, scrollable: find.byType(Scrollable).first);
+      await tester.ensureVisible(find.byKey(const Key('open_dashboard_more'))); // the list is longer than this screen
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('open_dashboard_more')));
       await tester.pump();
       expect(opened, hasLength(1));

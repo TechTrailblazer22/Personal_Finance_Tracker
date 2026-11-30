@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import hashlib
 import json
 import logging
@@ -34,6 +35,8 @@ from sqlalchemy.orm import Session
 
 from src.categorizer import Categorizer, VALID_CATEGORIES
 from src.auth import (
+    MIN_PASSWORD_LENGTH,
+    burn_password_time,
     create_access_token,
     decode_verified_token,
     get_current_user,
@@ -41,6 +44,8 @@ from src.auth import (
     hash_password,
     is_auth0_configured,
     is_owner,
+    is_production,
+    password_needs_upgrade,
     resolve_ingest_user_id,
     verify_password,
     visible_user_ids,
@@ -52,6 +57,7 @@ from src.db import (
     Investment,
     ProcessedEmail,
     ProcessedNotification,
+    PasswordReset,
     SqlVerdictStore,
     Subscription,
     Transaction,
@@ -68,14 +74,18 @@ from src.db import (
     save_investment_from_record,
     save_transaction,
 )
+from src import google_auth, mailer, ratelimit
+from src.dates import fast_day, week_of_year_monday
 from src.bills import parse_due_reminder, upsert_sms_bill
-from src.cashflow import flow_kind, user_own_names
+from src.cashflow import flow_kind, user_counts_cards_at_payment, user_own_names
 from src.dashboard import compute_dashboard
-from src.insights import InsightsEngine
-from src.llm_fallback import OllamaFallbackParser
+from src.insights import InsightsEngine, refresh_subscriptions_if_needed
+from src.chat_answer import summarize_rows
+from src.llm_fallback import LlmFallbackParser
 from src.models import TransactionRecord
 from src.notifier import Notifier
 from src.parsers.notifications.registry import NotificationParserRegistry
+from src.parsers import sms_rules
 from src.parsers.sms_rules import IST
 from src.parsers.sms_verifier import SmsVerifier
 
@@ -122,18 +132,24 @@ app = FastAPI(
     description="Secure, privacy-first ingestion of Android payment notifications.",
     version="1.0.0",
     lifespan=lifespan,
+    # The interactive API pages list every endpoint; keep them for development only
+    docs_url=None if os.getenv("ENV", "development").strip().lower() == "production" else "/docs",
+    redoc_url=None if os.getenv("ENV", "development").strip().lower() == "production" else "/redoc",
+    openapi_url=None if os.getenv("ENV", "development").strip().lower() == "production" else "/openapi.json",
 )
 
 app.add_middleware(
     CORSMiddleware,
+    # Only our own website (and local development) may call the API from a browser. Other sites, including any
+    # other *.onrender.com app, are refused. Add more with ALLOWED_ORIGINS=https://a.example,https://b.example
     allow_origins=[
         "https://aditya-finance-frontend.onrender.com",
         "http://localhost:5173",
         "http://localhost:3000",
         "http://localhost:8501",
         "http://127.0.0.1:5173",
+        *[o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()],
     ],
-    allow_origin_regex=r"https://.*\.onrender\.com",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -253,15 +269,16 @@ def verify_api_token(authorization: Optional[str] = Header(None)) -> bool:
 # ------------------------------------------------------------------------------
 
 @app.get("/health", tags=["System"])
-def health_check(session: Session = Depends(get_db_session)) -> dict[str, Any]:
+def health_check(response: Response, session: Session = Depends(get_db_session)) -> dict[str, Any]:
     """Health check endpoint to test backend connectivity."""
     db_status = "connected"
     try:
         from sqlalchemy import text
         session.execute(text("SELECT 1"))
     except Exception as e:
-        logger.error("Health check DB probe failed: %s", e)
+        logger.error("Health check DB probe failed: %s", type(e).__name__)
         db_status = "error"
+        response.status_code = 503  # so Render's health check (and monitors) see the failure
 
     return {
         "status": "ok",
@@ -365,7 +382,7 @@ def receive_notification(
             "reason": "non_transaction",
         }
 
-    # 6. Parse Transaction using modular app parser (or Ollama fallback)
+    # 6. Parse Transaction using modular app parser (or LLM fallback)
     record, parser_used = registry.parse(
         package_name=pkg,
         title=title,
@@ -391,6 +408,10 @@ def receive_notification(
             "status": "ignored",
             "reason": "not_financial",
         }
+
+    # 6b. Was this on a credit card? (a bank app's alert for a card purchase says so in its text)
+    if record.type in ("debit", "credit") and not record.is_card:
+        record.is_card = sms_rules.is_credit_card_message(f"{title} {raw_text}")
 
     # 7. Apply Rule-based Categorization
     record.category = categorizer.categorize(
@@ -497,25 +518,27 @@ class ChatQueryRequest(BaseModel):
     query: str
 
 
+@lru_cache(maxsize=8192)
 def _format_date_info(date_str: str) -> dict[str, str]:
-    """Extract standard date, month, and week keys for analytics."""
+    """Extract standard date, month, and week keys for analytics.
+
+    Cached: a ledger has far fewer distinct dates than rows, and callers only read the result.
+    """
     clean = (date_str or "").replace("Z", "").split("+")[0]
-    dt = None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-        try:
-            target = clean[:19] if ("T" in clean or " " in clean) else clean[:10]
-            dt = datetime.strptime(target, fmt)
-            break
-        except Exception:
-            pass
-    if dt:
+    day = fast_day(clean)
+    if day is not None:
+        hhmm = clean[11:16] if len(clean) >= 16 and clean[10] in "T " else "00:00"
+        if not (len(hhmm) == 5 and hhmm[2] == ":" and hhmm[:2].isdigit() and hhmm[3:].isdigit()):
+            hhmm = "00:00"
+        iso = day.isoformat()
+        week = f"{week_of_year_monday(day):02d}"
         return {
-            "date": dt.strftime("%Y-%m-%d"),
-            "datetime": dt.strftime("%Y-%m-%d %H:%M"),
-            "month_key": dt.strftime("%Y-%m"),
-            "month_label": dt.strftime("%B %Y"),
-            "week_key": dt.strftime("%Y-W%W"),
-            "week_label": f"Week {dt.strftime('%W')}, {dt.strftime('%Y')}",
+            "date": iso,
+            "datetime": f"{iso} {hhmm}",
+            "month_key": iso[:7],
+            "month_label": f"{_MONTH_NAMES[day.month - 1]} {day.year}",
+            "week_key": f"{day.year}-W{week}",
+            "week_label": f"Week {week}, {day.year}",
         }
     return {
         "date": date_str,
@@ -527,23 +550,22 @@ def _format_date_info(date_str: str) -> dict[str, str]:
     }
 
 
+_MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+
 def _display_when(r: Transaction) -> tuple[str, Optional[str]]:
     """(display date, 'HH:MM' or None) in Indian time.
 
-    SMS rows carry an explicit txn_time. Notification rows store a UTC timestamp in `date`, which is
-    converted so date and time agree. Email, statement and manual rows are date-only: no time.
+    SMS rows carry an explicit txn_time. Notification rows store an Indian-time timestamp in `date`
+    (databases from before that was settled are converted once at start-up, see db.migrate_dates_to_ist),
+    so its date and time are shown as they are. Email, statement and manual rows are date-only: no time.
     """
     dt_info = _format_date_info(r.date)
     if r.txn_time:
         return dt_info["date"], r.txn_time[:5]
     raw = (r.date or "").replace("Z", "").split("+")[0]
-    if "T" in raw or " " in raw:
-        try:
-            parsed = datetime.strptime(raw[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-            local = parsed.astimezone(IST)
-            return local.strftime("%Y-%m-%d"), local.strftime("%H:%M")
-        except ValueError:
-            pass
+    if len(raw) >= 16 and raw[10] in "T " and dt_info["month_key"] != "Unknown":
+        return dt_info["date"], raw[11:16]
     return dt_info["date"], None
 
 
@@ -611,6 +633,7 @@ def _txn_to_item(r: Transaction) -> dict[str, Any]:
         "source_badge": _format_source_badge(r.sources or r.source),
         "upi_ref": r.upi_ref or "----",
         "confidence": r.confidence or "high",
+        "is_card": bool(r.is_card),
     }
 
 
@@ -642,6 +665,8 @@ def _format_source_badge(sources_val: Optional[str]) -> str:
         return "📄 Statement"
     elif "both" in s or ("email" in s and ("notification" in s or "sms" in s or "mobile" in s)):
         return "⚡ Unified"
+    elif "sms" in s and "notification" not in s and "mobile" not in s:
+        return "💬 SMS"
     elif "notification" in s or "sms" in s or "mobile" in s:
         return "📱 Mobile"
     elif "manual" in s:
@@ -652,60 +677,104 @@ def _format_source_badge(sources_val: Optional[str]) -> str:
         return "📱 Mobile"
 
 
-def _get_listener_health_dict(session: Session) -> dict[str, Any]:
-    total_notifs = session.scalar(select(func.count(ProcessedNotification.id))) or 0
-    latest_notif = session.scalars(
-        select(ProcessedNotification).order_by(ProcessedNotification.posted_at_ms.desc()).limit(1)
-    ).first()
+def _phone_stats(session: Session, user_ids: list[str]) -> dict[str, Any]:
+    """What this account's phone has uploaded: how much came from SMS and from payment notifications, and when."""
 
-    if not latest_notif or latest_notif.posted_at_ms <= 0:
+    def tally(marker: str) -> tuple[int, Optional[datetime]]:
+        count, newest = session.execute(
+            select(func.count(Transaction.id), func.max(Transaction.created_at)).where(
+                Transaction.user_id.in_(user_ids), Transaction.sources.contains(marker)
+            )
+        ).one()
+        return int(count or 0), newest
+
+    sms_count, sms_last = tally("sms")
+    push_count, push_last = tally("notification")
+    seen = [t for t in (sms_last, push_last) if t is not None]
+    return {"sms_count": sms_count, "notification_count": push_count, "last_seen": max(seen) if seen else None}
+
+
+def _get_listener_health_dict(session: Session, user_ids: Optional[list[str]] = None) -> dict[str, Any]:
+    """How recently this account's phone sent something (an SMS import or a payment notification).
+
+    Scoped to [user_ids]: one person's phone must never make another person's page say "connected".
+    """
+    stats = _phone_stats(session, user_ids or [])
+    last = stats["last_seen"]
+    base = {
+        "total_count": stats["sms_count"] + stats["notification_count"],
+        "sms_count": stats["sms_count"],
+        "notification_count": stats["notification_count"],
+        "latest_package": None,
+        "last_seen_at": None,
+    }
+    if last is None:
         return {
+            **base,
             "status": "pending",
-            "title": "Ready • Waiting for Alerts",
-            "message": "No notifications captured yet",
+            "title": "Ready • Waiting for your phone",
+            "message": "Nothing from your phone yet",
             "last_seen_str": "Never",
-            "total_count": total_notifs,
-            "hint": "Waiting for your first transaction alert.",
-            "latest_package": None,
+            "hint": "Open the Android app and sign in with this account. It sends your SMS and payment alerts here.",
         }
 
-    last_epoch_ms = latest_notif.posted_at_ms
-    last_dt = datetime.fromtimestamp(last_epoch_ms / 1000.0, tz=timezone.utc)
-    now_utc = datetime.now(timezone.utc)
-    time_diff = now_utc - last_dt
-
-    total_seconds = max(0, int(time_diff.total_seconds()))
-    if total_seconds < 60:
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)  # stored as UTC
+    age_seconds = max(0, int((datetime.now(timezone.utc) - last).total_seconds()))
+    if age_seconds < 60:
         time_ago = "Just now"
-    elif total_seconds < 3600:
-        time_ago = f"{total_seconds // 60}m ago"
-    elif total_seconds < 86400:
-        time_ago = f"{total_seconds // 3600}h ago"
+    elif age_seconds < 3600:
+        time_ago = f"{age_seconds // 60}m ago"
+    elif age_seconds < 86400:
+        time_ago = f"{age_seconds // 3600}h ago"
     else:
-        time_ago = f"{time_diff.days}d ago"
+        time_ago = f"{age_seconds // 86400}d ago"
 
-    if time_diff <= timedelta(hours=24):
-        status = "active"
-        title = "Active • Receiving Alerts"
-        hint = "Listener is actively capturing payment notifications."
-    elif time_diff <= timedelta(days=7):
-        status = "idle"
-        title = "Idle • Waiting for Transactions"
-        hint = "No payment alerts received today. Updates automatically on next transaction."
+    if age_seconds <= 86400:
+        status, title = "active", "Active • Phone is syncing"
+        hint = "Your phone sent new payments in the last 24 hours."
+    elif age_seconds <= 7 * 86400:
+        status, title = "idle", "Idle • Nothing new today"
+        hint = "No new payments from your phone today. Open the app to check for new messages."
     else:
-        status = "warning"
-        title = "Inactive • No Alerts (>7d)"
-        hint = "Check notification access in Android companion settings."
+        status, title = "warning", "Inactive • Phone not synced (>7d)"
+        hint = "Open the Android app to sync, and check that SMS and notification access are on."
 
     return {
+        **base,
         "status": status,
         "title": title,
         "message": title,
-        "last_seen_str": f"{last_dt.strftime('%b %d, %H:%M')} ({time_ago})",
-        "total_count": total_notifs,
+        "last_seen_at": last.isoformat(),
+        "last_seen_str": f"{last.astimezone(IST).strftime('%b %d, %H:%M')} ({time_ago})",
         "hint": hint,
-        "latest_package": latest_notif.package_name,
     }
+
+
+def _data_version(session: Session, user_ids: list[str]) -> str:
+    """A short fingerprint of everything the website lists for these accounts.
+
+    It changes when a transaction, bill, investment or subscription is added, removed or paid, so the open page
+    can refresh when the phone brings in something that is not a transaction (a bill reminder, say), which the
+    transaction count alone would miss.
+    """
+    txn = session.execute(
+        select(func.count(Transaction.id), func.max(Transaction.id), func.coalesce(func.sum(Transaction.amount), 0.0))
+        .where(Transaction.user_id.in_(user_ids))
+    ).one()
+    bill = session.execute(
+        select(func.count(Bill.id), func.max(Bill.id), func.sum(case((Bill.status == "paid", 1), else_=0)))
+        .where(Bill.user_id.in_(user_ids))
+    ).one()
+    inv = session.execute(
+        select(func.count(Investment.id), func.max(Investment.id)).where(Investment.user_id.in_(user_ids))
+    ).one()
+    sub = session.execute(
+        select(func.count(Subscription.id), func.max(Subscription.id)).where(Subscription.user_id.in_(user_ids))
+    ).one()
+    raw = repr(([round(float(x), 2) if x is not None else 0 for x in txn], [int(x or 0) for x in bill],
+                [int(x or 0) for x in inv], [int(x or 0) for x in sub]))
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
 @app.get("/api/health", tags=["Frontend API"])
@@ -713,14 +782,17 @@ def api_health(
     session: Session = Depends(get_db_session),
     current_user: Optional[dict] = Depends(get_optional_user),
 ) -> dict[str, Any]:
-    """Extended health endpoint with system statistics (scoped to the caller when signed in)."""
-    tx_stmt = select(func.count(Transaction.id))
-    if current_user:
-        tx_stmt = tx_stmt.where(Transaction.user_id.in_(visible_user_ids(current_user)))
-    tx_count = session.scalar(tx_stmt) or 0
-    em_count = session.scalar(select(func.count(ProcessedEmail.id))) or 0
-    pn_count = session.scalar(select(func.count(ProcessedNotification.id))) or 0
-    listener = _get_listener_health_dict(session)
+    """Extended health endpoint. Counts and phone status are scoped to the signed-in caller; anonymous callers
+    (the phone's wake-up probe, uptime monitors) only learn that the server is up and which database it is."""
+    user_ids = visible_user_ids(current_user) if current_user else []
+    tx_count = (
+        session.scalar(select(func.count(Transaction.id)).where(Transaction.user_id.in_(user_ids))) or 0
+        if user_ids else 0
+    )
+    # Mail and notification processing logs are not kept per account: only the owner of the connection sees them
+    owner = bool(current_user) and is_owner(current_user)
+    em_count = (session.scalar(select(func.count(ProcessedEmail.id))) or 0) if owner else 0
+    pn_count = (session.scalar(select(func.count(ProcessedNotification.id))) or 0) if owner else 0
 
     return {
         "status": "ok",
@@ -728,19 +800,24 @@ def api_health(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         # Changes if the database was recreated (a host that loses its disk): clients use it to upload again
         "instance_id": get_instance_id(session),
+        # Changes when anything the website lists changes for this account (see _data_version)
+        "data_version": _data_version(session, user_ids) if user_ids else None,
         "stats": {
             "transactions": tx_count,
             "processed_emails": em_count,
             "processed_notifications": pn_count,
         },
-        "listener": listener,
+        "listener": _get_listener_health_dict(session, user_ids),
     }
 
 
 @app.get("/api/listener/health", tags=["Frontend API"])
-def api_listener_health(session: Session = Depends(get_db_session)) -> dict[str, Any]:
-    """Retrieve detailed Android Companion listener service health."""
-    return _get_listener_health_dict(session)
+def api_listener_health(
+    session: Session = Depends(get_db_session),
+    current_user: Optional[dict] = Depends(get_optional_user),
+) -> dict[str, Any]:
+    """How recently the signed-in account's phone sent anything."""
+    return _get_listener_health_dict(session, visible_user_ids(current_user) if current_user else [])
 
 
 @app.post("/api/demo/seed", tags=["Frontend API"])
@@ -848,7 +925,7 @@ def api_seed_sample_data(
 class RegisterRequest(BaseModel):
     name: Optional[str] = Field(default="", description="Full Name of the user")
     email: str = Field(..., description="User email address")
-    password: str = Field(..., description="Password (at least 6 characters)")
+    password: str = Field(..., description="Password (at least 8 characters)")
 
 
 class LoginRequest(BaseModel):
@@ -856,68 +933,91 @@ class LoginRequest(BaseModel):
     password: str = Field(..., description="User password")
 
 
+class GoogleLoginRequest(BaseModel):
+    id_token: str = Field(..., description="The ID token Google gave the browser or the app")
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(..., description="Email address of the account")
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., description="The secret from the emailed link")
+    new_password: str = Field(..., description="New password (at least 8 characters)")
+
+
+PASSWORD_RESET_MINUTES = 30
+GENERIC_RESET_MESSAGE = "If an account exists for that email, we have sent a link to reset the password. It works for 30 minutes."
+
+
+def _check_new_password(password: str) -> None:
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters long.",
+        )
+    if len(password) > 200:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="That password is too long.")
+
+
+def _session_for(user: User) -> dict[str, Any]:
+    """The sign-in response for [user]: a signed session token plus the profile the clients show."""
+    email = user.email or ""
+    profile = {
+        "sub": user.auth0_id,
+        "email": email,
+        "name": user.name or email.split("@")[0].capitalize(),
+        "picture": user.picture or f"https://api.dicebear.com/7.x/bottts/svg?seed={urllib.parse.quote(email)}",
+        "provider": user.provider or "local",
+    }
+    return {"token": create_access_token({**profile, "se": user.session_epoch or 0}), "user": profile}
+
+
 @app.post("/api/auth/register", tags=["Authentication"])
 def api_auth_register(
     req: RegisterRequest,
+    request: Request,
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Register a new personal finance account."""
+    ratelimit.hit("register-ip", ratelimit.client_ip(request), 10, 3600)
     clean_email = req.email.strip().lower()
-    if not clean_email or "@" not in clean_email:
+    if not clean_email or "@" not in clean_email or len(clean_email) > 254:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Please provide a valid email address.",
         )
-    if len(req.password) < 6:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Password must be at least 6 characters long.",
-        )
+    _check_new_password(req.password)
 
-    # Check if an account already exists with this email
     existing_user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
     if existing_user:
-        logger.info("Registration rejected: User %s already has an account", clean_email)
+        logger.info("Registration rejected: an account already exists for %s", mailer._mask(clean_email))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You already have an account with this email. Please log in.",
+            detail="You already have an account with this email. Please sign in (or use Forgot password).",
         )
 
-    # Securely hash password using PBKDF2-HMAC-SHA256 with 16-byte cryptographic salt
-    pwd_hash = hash_password(req.password)
-    display_name = req.name.strip() if req.name and req.name.strip() else clean_email.split("@")[0].capitalize()
-    auth0_id = f"local|{clean_email}"
-    avatar_url = f"https://api.dicebear.com/7.x/bottts/svg?seed={urllib.parse.quote(clean_email)}"
+    display_name = req.name.strip()[:100] if req.name and req.name.strip() else clean_email.split("@")[0].capitalize()
     now = datetime.now(timezone.utc)
-
     new_user = User(
-        auth0_id=auth0_id,
+        auth0_id=f"local|{clean_email}",
         email=clean_email,
         name=display_name,
-        picture=avatar_url,
+        picture=f"https://api.dicebear.com/7.x/bottts/svg?seed={urllib.parse.quote(clean_email)}",
         provider="local",
-        password_hash=pwd_hash,
+        password_hash=hash_password(req.password),
+        email_verified=False,
         created_at=now,
         last_login_at=now,
     )
     session.add(new_user)
     session.commit()
-    logger.info("Successfully registered new user: %s (id=%s)", clean_email, new_user.id)
-
-    token_payload = {
-        "sub": auth0_id,
-        "email": clean_email,
-        "name": display_name,
-        "picture": avatar_url,
-        "provider": "local",
-    }
-    access_token = create_access_token(token_payload)
+    logger.info("Registered new user id=%s", new_user.id)
 
     return {
         "status": "registered",
         "message": "Account created successfully",
-        "token": access_token,
-        "user": token_payload,
+        **_session_for(new_user),
         "is_new_user": True,
     }
 
@@ -925,67 +1025,173 @@ def api_auth_register(
 @app.post("/api/auth/login", tags=["Authentication"])
 def api_auth_login(
     req: LoginRequest,
+    request: Request,
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Authenticate existing user with email and password."""
     clean_email = req.email.strip().lower()
     if not clean_email:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Please enter your email address.",
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Please enter your email address.")
 
-    # Lookup account
+    ip = ratelimit.client_ip(request)
+    ratelimit.hit("login-ip", ip, 30, 900)
+    ratelimit.hit("login-email", clean_email, 10, 900, detail="Too many sign-in attempts for this account. Please wait 15 minutes, or use Forgot password.")
+
     user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
-    if not user:
-        logger.info("Login failed: email %s not found", clean_email)
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="No account found with this email. Please sign up.",
-        )
-
-    # Verify password hash
+    # One answer for "no such account", "wrong password" and "this account has no password" so the form cannot
+    # be used to find out who has an account
+    wrong = HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email or password.")
+    if user is None:
+        burn_password_time()
+        logger.info("Login failed: unknown account")
+        raise wrong
+    if not user.password_hash:
+        burn_password_time()
+        logger.info("Login failed: account id=%s has no password", user.id)
+        raise wrong
     if not verify_password(user.password_hash, req.password):
-        logger.warning("Login failed: incorrect password for %s", clean_email)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect password. Please try again.",
-        )
+        logger.warning("Login failed: wrong password for account id=%s", user.id)
+        raise wrong
 
+    ratelimit.clear("login-email", clean_email)
+    if password_needs_upgrade(user.password_hash):
+        user.password_hash = hash_password(req.password)  # same password, stronger hash
     user.last_login_at = datetime.now(timezone.utc)
     session.commit()
+    logger.info("User authenticated: id=%s", user.id)
 
-    display_name = user.name or clean_email.split("@")[0].capitalize()
-    avatar_url = user.picture or f"https://api.dicebear.com/7.x/bottts/svg?seed={urllib.parse.quote(clean_email)}"
-    auth0_id = user.auth0_id or f"local|{clean_email}"
+    return {"status": "authenticated", "message": "Logged in successfully", **_session_for(user), "is_new_user": False}
 
-    token_payload = {
-        "sub": auth0_id,
-        "email": user.email,
-        "name": display_name,
-        "picture": avatar_url,
-        "provider": user.provider or "local",
-    }
-    access_token = create_access_token(token_payload)
-    logger.info("User authenticated successfully: %s", clean_email)
 
+@app.post("/api/auth/google", tags=["Authentication"])
+def api_auth_google(
+    req: GoogleLoginRequest,
+    request: Request,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Sign in or sign up with Google. Used by the website and by the Android app."""
+    ratelimit.hit("google-ip", ratelimit.client_ip(request), 30, 900)
+    claims = google_auth.verify_google_id_token(req.id_token)
+    result = google_auth.find_or_create_google_user(session, claims)
     return {
-        "status": "authenticated",
-        "message": "Logged in successfully",
-        "token": access_token,
-        "user": token_payload,
-        "is_new_user": False,
+        "status": "registered" if result.is_new else "authenticated",
+        "message": "Account created with Google" if result.is_new else "Signed in with Google",
+        **_session_for(result.user),
+        "is_new_user": result.is_new,
+        "password_removed": result.password_removed,
     }
+
+
+def _reset_link(token: str) -> str:
+    base = (os.getenv("PUBLIC_WEB_URL") or os.getenv("DASHBOARD_URL") or "https://aditya-finance-frontend.onrender.com").rstrip("/")
+    return f"{base}/#reset={token}"
+
+
+@app.post("/api/auth/forgot-password", tags=["Authentication"])
+def api_auth_forgot_password(
+    req: ForgotPasswordRequest,
+    request: Request,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Email a one-time link for choosing a new password.
+
+    Always answers the same way, whether or not the address has an account, so it cannot be used to find
+    out who is registered. Limited per address and per caller so it cannot be used to flood someone's inbox.
+    """
+    clean_email = req.email.strip().lower()
+    ratelimit.hit("forgot-ip", ratelimit.client_ip(request), 10, 3600)
+    if "@" not in clean_email or len(clean_email) > 254:
+        return {"status": "ok", "message": GENERIC_RESET_MESSAGE}
+    try:
+        ratelimit.hit("forgot-email", clean_email, 3, 3600, detail="A reset link was already sent a moment ago. Please check your inbox (and spam), or try again in an hour.")
+    except HTTPException as limited:
+        raise limited
+
+    user = session.scalar(select(User).where(func.lower(User.email) == clean_email))
+    if user is None:
+        logger.info("Password reset requested for an unknown address")
+        return {"status": "ok", "message": GENERIC_RESET_MESSAGE}
+
+    now = datetime.now(timezone.utc)
+    for old in session.scalars(select(PasswordReset).where(PasswordReset.user_id == user.auth0_id, PasswordReset.used_at.is_(None))):
+        old.used_at = now  # only the newest link works
+    secret = secrets.token_urlsafe(32)
+    session.add(PasswordReset(
+        user_id=user.auth0_id,
+        token_hash=hashlib.sha256(secret.encode("utf-8")).hexdigest(),
+        expires_at=now + timedelta(minutes=PASSWORD_RESET_MINUTES),
+    ))
+    session.commit()
+
+    link = _reset_link(secret)
+    text = (
+        f"Hi {user.name or ''},\n\n"
+        "Someone asked to reset the password for your Finance Tracker account. "
+        f"Open this link to choose a new password (it works once, for {PASSWORD_RESET_MINUTES} minutes):\n\n"
+        f"{link}\n\n"
+        "If this was not you, ignore this email: your password has not been changed."
+    )
+    html = (
+        f"<p>Hi {user.name or ''},</p>"
+        "<p>Someone asked to reset the password for your Finance Tracker account. "
+        f"Use the button below to choose a new password. It works once, for {PASSWORD_RESET_MINUTES} minutes.</p>"
+        f'<p><a href="{link}" style="background:#4f46e5;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">Choose a new password</a></p>'
+        f"<p style=\"color:#666\">Or paste this into your browser:<br>{link}</p>"
+        "<p style=\"color:#666\">If this was not you, ignore this email: your password has not been changed.</p>"
+    )
+    sent = mailer.send_email(user.email, "Reset your Finance Tracker password", text, html)
+    response: dict[str, Any] = {"status": "ok", "message": GENERIC_RESET_MESSAGE}
+    if not sent and not is_production():
+        # Development only: nothing can be emailed, so hand the link back to the developer
+        logger.warning("Password reset link (development): %s", link)
+        response["dev_reset_link"] = link
+    elif not sent:
+        logger.error("Password reset requested but the email could not be sent (is a mail provider configured?)")
+    return response
+
+
+@app.post("/api/auth/reset-password", tags=["Authentication"])
+def api_auth_reset_password(
+    req: ResetPasswordRequest,
+    request: Request,
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Choose a new password with the secret from the emailed link. Signs the person in and ends other sessions."""
+    ratelimit.hit("reset-ip", ratelimit.client_ip(request), 20, 3600)
+    _check_new_password(req.new_password)
+    bad_link = HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="This reset link is invalid or has expired. Please ask for a new one.")
+
+    token_hash = hashlib.sha256((req.token or "").strip().encode("utf-8")).hexdigest()
+    row = session.scalar(select(PasswordReset).where(PasswordReset.token_hash == token_hash))
+    now = datetime.now(timezone.utc)
+    if row is None or row.used_at is not None:
+        raise bad_link
+    expires = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
+    if expires < now:
+        raise bad_link
+    user = session.scalar(select(User).where(User.auth0_id == row.user_id))
+    if user is None:
+        raise bad_link
+
+    user.password_hash = hash_password(req.new_password)
+    user.email_verified = True  # they received the link, so they control the mailbox
+    user.session_epoch = (user.session_epoch or 0) + 1  # every earlier session ends
+    user.last_login_at = now
+    row.used_at = now
+    session.commit()
+    logger.info("Password reset completed for user id=%s", user.id)
+    return {"status": "reset", "message": "Your password has been changed.", **_session_for(user)}
 
 
 class SetPasswordRequest(BaseModel):
-    new_password: str = Field(..., description="New password (at least 6 characters)")
+    new_password: str = Field(..., description="New password (at least 8 characters)")
     current_password: Optional[str] = Field(default=None, description="Required if a password is already set")
 
 
 @app.put("/api/auth/password", tags=["Authentication"])
 def api_set_password(
     req: SetPasswordRequest,
+    request: Request,
     current_user: dict = Depends(get_current_user),
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
@@ -994,15 +1200,16 @@ def api_set_password(
     Google/Microsoft accounts have no password, so this is how they get one. Being signed in (proving
     ownership of the account) is required, and an existing password must be confirmed to change it.
     """
-    if len(req.new_password) < 6:
-        raise HTTPException(status_code=400, detail="Password must be at least 6 characters long.")
+    _check_new_password(req.new_password)
 
     user = get_user_by_auth0_id(session, current_user.get("sub", ""))
     if user is None or not user.email:
         raise HTTPException(status_code=404, detail="Account not found. Sign in again and retry.")
 
-    if user.password_hash and not verify_password(user.password_hash, req.current_password or ""):
-        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if user.password_hash:
+        ratelimit.hit("setpw-user", user.auth0_id, 10, 900)
+        if not verify_password(user.password_hash, req.current_password or ""):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
 
     user.password_hash = hash_password(req.new_password)
     session.commit()
@@ -1012,17 +1219,23 @@ def api_set_password(
 
 @app.get("/api/auth/config", tags=["Authentication"])
 def api_auth_config() -> dict[str, Any]:
-    """Return public Auth0 domain/client_id configuration for frontend setup."""
+    """Public sign-in settings the clients need: which options to offer, never a secret."""
     domain = os.getenv("AUTH0_DOMAIN", "").strip().rstrip("/")
     client_id = os.getenv("AUTH0_CLIENT_ID", "").strip()
     audience = os.getenv("AUTH0_AUDIENCE", "").strip()
     is_live = bool(domain and client_id and "your-tenant" not in domain and "placeholder" not in domain)
+    ids = google_auth.client_ids()
     return {
         "configured": is_live,
         "domain": domain if is_live else "",
         "clientId": client_id if is_live else "",
         "audience": audience,
-        "demoModeAvailable": True,
+        "demoModeAvailable": not is_production(),
+        # Sign in with Google: the first (web) client id is what the browser and the app pass to Google
+        "googleClientId": ids[0] if ids else "",
+        "googleEnabled": bool(ids),
+        "passwordResetAvailable": mailer.is_configured() or not is_production(),
+        "minPasswordLength": MIN_PASSWORD_LENGTH,
     }
 
 
@@ -1056,15 +1269,16 @@ def _excluded_from_home(session: Session, filters: list[Any], current_user: dict
     payments to yourself and credit-card bill payments. Shown beside the totals so the two screens reconcile.
     """
     names = user_own_names(session, current_user)
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
     out = {"debit": 0.0, "credit": 0.0, "count": 0}
     grouped = session.execute(
-        select(Transaction.merchant, Transaction.category, Transaction.type,
+        select(Transaction.merchant, Transaction.category, Transaction.type, Transaction.is_card,
                func.coalesce(func.sum(Transaction.amount), 0.0), func.count(Transaction.id))
         .where(*filters, Transaction.type.in_(("debit", "credit")))
-        .group_by(Transaction.merchant, Transaction.category, Transaction.type)
+        .group_by(Transaction.merchant, Transaction.category, Transaction.type, Transaction.is_card)
     )
-    for merchant, category, txn_type, amount_sum, n in grouped:
-        if flow_kind(merchant, category, names):
+    for merchant, category, txn_type, is_card, amount_sum, n in grouped:
+        if flow_kind(merchant, category, names, is_card=bool(is_card), cards_at_payment=cards_at_payment):
             out["debit" if txn_type == "debit" else "credit"] += float(amount_sum)
             out["count"] += int(n)
     out["debit"] = round(out["debit"], 2)
@@ -1153,6 +1367,7 @@ def api_get_transactions(
     ordered = select(Transaction).where(*filters).order_by(Transaction.date.desc(), Transaction.id.desc())
 
     totals = PeriodTotals()
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
     if week and week.lower() != "all":
         # Week keys are derived (%W) rather than stored, so this one filter runs in Python
         rows = [r for r in session.scalars(ordered).all() if _format_date_info(r.date)["week_key"] == week]
@@ -1161,17 +1376,32 @@ def api_get_transactions(
         for r in rows:
             totals.add(r.type, float(r.amount))
     else:
-        total = session.scalar(select(func.count(Transaction.id)).where(*filters)) or 0
         page = list(session.scalars(ordered.limit(limit).offset(offset)).all())
-        for txn_type, amount_sum, n in session.execute(
-            select(Transaction.type, func.coalesce(func.sum(Transaction.amount), 0.0), func.count(Transaction.id))
+        # One pass over the matches gives the count, the credit / debit / invested totals, and how much of
+        # it the Home dashboard leaves out (own-account transfers, card-bill payments)
+        names = user_own_names(session, current_user)
+        total = 0
+        excluded = {"debit": 0.0, "credit": 0.0, "count": 0}
+        for merchant, category, txn_type, is_card, amount_sum, n in session.execute(
+            select(Transaction.merchant, Transaction.category, Transaction.type, Transaction.is_card,
+                   func.coalesce(func.sum(Transaction.amount), 0.0), func.count(Transaction.id))
             .where(*filters)
-            .group_by(Transaction.type)
+            .group_by(Transaction.merchant, Transaction.category, Transaction.type, Transaction.is_card)
         ):
+            total += int(n)
             totals.add(txn_type, float(amount_sum), int(n))
+            if txn_type in ("debit", "credit") and flow_kind(
+                merchant, category, names, is_card=bool(is_card), cards_at_payment=cards_at_payment
+            ):
+                excluded[txn_type] += float(amount_sum)
+                excluded["count"] += int(n)
 
     summary = totals.as_dict()
-    summary["excluded_from_home"] = _excluded_from_home(session, filters, current_user)
+    summary["cards_counted"] = "at_payment" if cards_at_payment else "at_purchase"
+    if week and week.lower() != "all":
+        summary["excluded_from_home"] = _excluded_from_home(session, filters, current_user)
+    else:
+        summary["excluded_from_home"] = {"debit": round(excluded["debit"], 2), "credit": round(excluded["credit"], 2), "count": excluded["count"]}
 
     return {
         "total": total,
@@ -1261,6 +1491,56 @@ def api_update_transaction_category(
         "category": txn.category,
         "merchant": txn.merchant,
     }
+
+
+class CardFlagRequest(BaseModel):
+    is_card: bool
+
+
+@app.put("/api/transactions/{txn_id}/card", tags=["Frontend API"])
+def api_set_transaction_card(
+    txn_id: int,
+    payload: CardFlagRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Say whether a transaction was made on a credit card (when the app could not tell by itself)."""
+    txn = _get_owned_row(session, Transaction, txn_id, current_user)
+    txn.is_card = payload.is_card
+    session.commit()
+    return {"status": "success", "id": txn.id, "is_card": txn.is_card}
+
+
+class SettingsUpdateRequest(BaseModel):
+    count_cards_at_payment: bool
+
+
+def _settings_payload(session: Session, current_user: dict) -> dict[str, Any]:
+    return {"count_cards_at_payment": user_counts_cards_at_payment(session, current_user)}
+
+
+@app.get("/api/settings", tags=["Frontend API"])
+def api_get_settings(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """The signed-in user's preferences that change how the numbers are counted."""
+    return _settings_payload(session, current_user)
+
+
+@app.put("/api/settings", tags=["Frontend API"])
+def api_update_settings(
+    payload: SettingsUpdateRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Choose whether credit-card spending counts when the card is used (default) or when its bill is paid."""
+    user = get_user_by_auth0_id(session, current_user.get("sub", ""))
+    if user is None:
+        raise HTTPException(status_code=404, detail="Account not found. Sign in again and retry.")
+    user.count_cards_at_payment = payload.count_cards_at_payment
+    session.commit()
+    return _settings_payload(session, current_user)
 
 
 @app.post("/api/transactions/{txn_id}/not-a-transaction", tags=["Frontend API"])
@@ -1354,6 +1634,7 @@ async def api_upload_statement(
 
     imported_items = []
     duplicate_count = 0
+    failed_count = 0
 
     for rec in records:
         try:
@@ -1379,18 +1660,25 @@ async def api_upload_statement(
             else:
                 duplicate_count += 1
         except Exception as e:
-            logger.warning("Error saving statement transaction %s: %s", rec, e)
-            duplicate_count += 1
+            failed_count += 1
+            logger.warning("Could not save a statement row (%s)", type(e).__name__)
 
-    session.commit()
+    try:
+        session.commit()
+    except Exception as e:
+        session.rollback()
+        logger.error("Statement import could not be saved: %s", type(e).__name__)
+        raise HTTPException(status_code=500, detail="The server could not save this statement. Please try again.")
 
+    failed_note = f", {failed_count} could not be saved" if failed_count else ""
     return {
-        "status": "success",
-        "message": f"Successfully parsed {len(records)} transactions ({len(imported_items)} new, {duplicate_count} skipped duplicates)",
+        "status": "success" if not failed_count else "partial",
+        "message": f"Successfully parsed {len(records)} transactions ({len(imported_items)} new, {duplicate_count} skipped duplicates{failed_note})",
         "filename": filename,
         "total_parsed": len(records),
         "imported_count": len(imported_items),
         "duplicate_count": duplicate_count,
+        "failed_count": failed_count,
         "items": imported_items,
     }
 
@@ -1731,14 +2019,14 @@ def api_add_manual_transaction(
 
 
 class SmsMessageItem(BaseModel):
-    sender: Optional[str] = Field(default="")
-    body: Optional[str] = Field(default="")
+    sender: Optional[str] = Field(default="", max_length=64)
+    body: Optional[str] = Field(default="", max_length=4000)  # real bank messages are a few hundred characters
     received_at: Optional[Union[int, float, str]] = Field(default=0)
 
 
 class SmsBulkPayload(BaseModel):
-    messages: list[SmsMessageItem]
-    user_id: Optional[str] = Field(default="default_user")
+    messages: list[SmsMessageItem] = Field(max_length=1000)  # the app sends 150 at a time
+    user_id: Optional[str] = Field(default="default_user", max_length=254)
 
 
 _SMS_CURRENCY_RE = re.compile(
@@ -1835,9 +2123,14 @@ def api_sms_bulk_import(
             except Exception:
                 category = "Other"
 
-            # Deduplication hash
-            dedup_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
-            dedup_h = hashlib.sha256(dedup_raw.encode("utf-8")).hexdigest()
+            # Deduplication. The same message uploaded again must be recognised, but two real payments of the
+            # same amount to the same payee on the same day must both be kept. What tells them apart is the
+            # bank's reference number or, failing that, the minute-and-second the message arrived.
+            real_ref = classification.upi_ref
+            tell_apart = real_ref or classification.time or ""
+            legacy_raw = f"{user_id}|{date_str}|{amount}|{merchant}|{txn_type}|sms"
+            legacy_h = hashlib.sha256(legacy_raw.encode("utf-8")).hexdigest()
+            dedup_h = hashlib.sha256(f"{legacy_raw}|{tell_apart}".encode("utf-8")).hexdigest() if tell_apart else legacy_h
 
             # 1. In-batch duplicate check
             if dedup_h in seen_hashes:
@@ -1848,6 +2141,18 @@ def api_sms_bulk_import(
 
             # 2. Database duplicate check
             exists = session.scalar(select(Transaction.id).where(Transaction.dedup_hash == dedup_h))
+            if not exists and dedup_h != legacy_h:
+                # Rows saved before references / times were part of the key carry the plain hash. Such a row is
+                # this same payment unless it provably has a different reference or arrival time.
+                older = session.execute(
+                    select(Transaction.upi_ref, Transaction.txn_time).where(Transaction.dedup_hash == legacy_h)
+                ).first()
+                if older is not None:
+                    other_ref = older.upi_ref if older.upi_ref and older.upi_ref != "SMS" and not (sender and older.upi_ref == sender[:60]) else None
+                    different = (real_ref and other_ref and other_ref != real_ref) or (
+                        not (real_ref and other_ref) and classification.time and older.txn_time and older.txn_time != classification.time
+                    )
+                    exists = not different
             if exists:
                 duplicates += 1
                 continue
@@ -1868,6 +2173,7 @@ def api_sms_bulk_import(
                 dedup_hash=dedup_h,
                 txn_time=classification.time,
                 template_hash=classification.template_hash,
+                is_card=classification.is_card,
             )
             pending_txns.append(txn)
 
@@ -1903,7 +2209,10 @@ def api_sms_bulk_import(
         session.commit()
     except Exception as commit_err:
         session.rollback()
-        logger.error("Final commit failed during SMS import: %s", commit_err)
+        logger.error("Final commit failed during SMS import: %s", type(commit_err).__name__)
+        # Answering "ok" here would tell the phone these payments are saved when none are, and it would
+        # never send them again. A 500 makes it retry; the upload is safe to repeat.
+        raise HTTPException(status_code=500, detail="The server could not save these transactions. Please try again.")
 
     logger.info(
         "SMS bulk import complete: user=%s total=%d imported=%d dupes=%d ignored=%d",
@@ -1922,6 +2231,14 @@ def api_sms_bulk_import(
         "bills": {"found": bills_found, "new": bills_new},
         "message": f"Successfully imported {imported} transactions ({duplicates} duplicates skipped, {ignored} non-payment messages skipped).",
     }
+
+
+def _primary_channel(email_spend: float, notif_spend: float, sms_spend: float) -> str:
+    """The channel that brought in the most spend (Gmail on a tie, as before)."""
+    return max(
+        [("✉️ Gmail", email_spend), ("📱 Mobile", notif_spend), ("💬 SMS", sms_spend)],
+        key=lambda channel: channel[1],
+    )[0]
 
 
 @app.get("/api/analytics/channels", tags=["Frontend API"])
@@ -1945,6 +2262,8 @@ def api_analytics_channels(
     total_notif_spend = 0.0
     total_unified_spend = 0.0
     total_email_count = 0
+    total_sms_spend = 0.0
+    total_sms_count = 0
     total_notif_count = 0
     total_unified_count = 0
 
@@ -1958,8 +2277,9 @@ def api_analytics_channels(
 
         sources_val = str(r.sources or r.source or "").lower()
         is_email = "email" in sources_val or "gmail" in sources_val
-        is_notif = "notification" in sources_val or "sms" in sources_val or "mobile" in sources_val
-        is_unified = is_email and is_notif
+        is_sms = "sms" in sources_val
+        is_notif = "notification" in sources_val or "mobile" in sources_val
+        is_unified = is_email and (is_notif or is_sms)
 
         if is_unified:
             total_unified_spend += amt
@@ -1967,6 +2287,9 @@ def api_analytics_channels(
         elif is_notif:
             total_notif_spend += amt
             total_notif_count += 1
+        elif is_sms:
+            total_sms_spend += amt
+            total_sms_count += 1
         elif is_email:
             total_email_spend += amt
             total_email_count += 1
@@ -1983,6 +2306,8 @@ def api_analytics_channels(
                     "email_count": 0,
                     "notif_count": 0,
                     "unified_count": 0,
+                    "sms_spend": 0.0,
+                    "sms_count": 0,
                     "total_spend": 0.0,
                     "total_count": 0,
                 }
@@ -1995,6 +2320,9 @@ def api_analytics_channels(
             if is_notif:
                 cur_m["notif_spend"] += amt
                 cur_m["notif_count"] += 1
+            if is_sms:
+                cur_m["sms_spend"] += amt
+                cur_m["sms_count"] += 1
             if is_unified:
                 cur_m["unified_spend"] += amt
                 cur_m["unified_count"] += 1
@@ -2011,6 +2339,8 @@ def api_analytics_channels(
                     "email_count": 0,
                     "notif_count": 0,
                     "unified_count": 0,
+                    "sms_spend": 0.0,
+                    "sms_count": 0,
                     "total_spend": 0.0,
                     "total_count": 0,
                 }
@@ -2023,6 +2353,9 @@ def api_analytics_channels(
             if is_notif:
                 cur_w["notif_spend"] += amt
                 cur_w["notif_count"] += 1
+            if is_sms:
+                cur_w["sms_spend"] += amt
+                cur_w["sms_count"] += 1
             if is_unified:
                 cur_w["unified_spend"] += amt
                 cur_w["unified_count"] += 1
@@ -2033,8 +2366,9 @@ def api_analytics_channels(
         m["email_spend"] = round(m["email_spend"], 2)
         m["notif_spend"] = round(m["notif_spend"], 2)
         m["unified_spend"] = round(m["unified_spend"], 2)
+        m["sms_spend"] = round(m["sms_spend"], 2)
         m["total_spend"] = round(m["total_spend"], 2)
-        m["primary_channel"] = "📱 Mobile" if m["notif_spend"] > m["email_spend"] else "✉️ Gmail"
+        m["primary_channel"] = _primary_channel(m["email_spend"], m["notif_spend"], m["sms_spend"])
         monthly_records.append(m)
 
     weekly_records = []
@@ -2042,8 +2376,9 @@ def api_analytics_channels(
         w["email_spend"] = round(w["email_spend"], 2)
         w["notif_spend"] = round(w["notif_spend"], 2)
         w["unified_spend"] = round(w["unified_spend"], 2)
+        w["sms_spend"] = round(w["sms_spend"], 2)
         w["total_spend"] = round(w["total_spend"], 2)
-        w["primary_channel"] = "📱 Mobile" if w["notif_spend"] > w["email_spend"] else "✉️ Gmail"
+        w["primary_channel"] = _primary_channel(w["email_spend"], w["notif_spend"], w["sms_spend"])
         weekly_records.append(w)
 
     return {
@@ -2054,8 +2389,10 @@ def api_analytics_channels(
             "email_count": total_email_count,
             "notif_count": total_notif_count,
             "unified_count": total_unified_count,
+            "sms_spend": round(total_sms_spend, 2),
+            "sms_count": total_sms_count,
             "total_records": len(records),
-            "primary_channel": "📱 Mobile" if total_notif_spend > total_email_spend else "✉️ Gmail",
+            "primary_channel": _primary_channel(total_email_spend, total_notif_spend, total_sms_spend),
         },
         "available_months": [m["period"] for m in monthly_records],
         "available_weeks": [w["period"] for w in weekly_records],
@@ -2065,18 +2402,13 @@ def api_analytics_channels(
 
 
 def refresh_subscriptions(session: Session, user_ids: list[str]) -> None:
-    """Detect recurring charges from the user's transactions and save them.
+    """Detect recurring charges from the user's transactions and save them (only when something changed).
 
     The subscriptions table is derived data. It used to be filled only as a side effect of opening the AI
     Insights page, so anyone who never opened it saw an empty list however many monthly charges they had.
     A detection failure must never take the page down: the last saved result is shown instead.
     """
-    try:
-        InsightsEngine(session, user_ids=user_ids).detect_subscriptions()
-        session.commit()
-    except Exception as exc:
-        session.rollback()
-        logger.warning("Subscription detection failed: %s", type(exc).__name__)
+    refresh_subscriptions_if_needed(session, user_ids)
 
 
 @app.get("/api/subscriptions", tags=["Frontend API"])
@@ -2253,17 +2585,21 @@ def api_sync_gmail(
             status_code=403,
             detail="Gmail sync is only available to the account that owns the connected mailbox.",
         )
+    from src.gmail_client import GmailConnectionError
+
     try:
         from src.sync import run_sync
-        new_records = run_sync(max_emails=50, user_id=current_user.get("sub", "default_user"))
+        new_records = run_sync(max_emails=50, user_id=current_user.get("sub", "default_user"), interactive=False)
         return {
             "status": "success",
             "new_records_count": len(new_records),
             "message": f"Sync completed! Extracted {len(new_records)} financial records from Gmail.",
         }
+    except GmailConnectionError:
+        raise HTTPException(status_code=409, detail="Gmail is not connected, or its connection has expired. The mailbox owner needs to sign in to Gmail again.")
     except Exception as e:
-        logger.error("Gmail sync failed: %s", e)
-        raise HTTPException(status_code=500, detail=f"Sync error: {str(e)}")
+        logger.error("Gmail sync failed: %s", type(e).__name__)  # the text can carry account details
+        raise HTTPException(status_code=502, detail="Could not check Gmail right now. Please try again.")
 
 
 # ---- search-triggered sync ---------------------------------------------------------------------------
@@ -2391,6 +2727,52 @@ def run_sandboxed_query(sql_query: str, user_ids: list[str]) -> tuple[list[str],
         conn.close()
 
 
+def _chat_sql_prompt(question: str, today: Any, previous_sql: Optional[str] = None, error: Optional[str] = None) -> str:
+    """Instructions for the model that writes the assistant's SQL. Only the question is sent, never data."""
+    schema = "\n".join(f"- {table}({columns})" for table, columns in _CHAT_VIEW_COLUMNS.items())
+    this_month = today.strftime("%Y-%m")
+    last_month = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    prompt = (
+        "You write ONE read-only SQLite SELECT query that answers a question about a person's finances "
+        "(India, all amounts in INR).\n"
+        f"Today is {today.isoformat()} ({today.strftime('%A')}). Dates are text 'YYYY-MM-DD' (some carry a time "
+        "after a 'T'), so compare with substr(date, 1, 10) and pick a month with substr(date, 1, 7) = 'YYYY-MM'.\n"
+        f"Tables and columns:\n{schema}\n\n"
+        "Facts:\n"
+        "- transactions.type is 'debit' (money spent), 'credit' (money received), 'investment' or 'bill'.\n"
+        "- Spending means type IN ('debit', 'bill') AND category <> 'Transfers'; income means type = 'credit' AND "
+        "category <> 'Transfers' (transfers between the person's own accounts are neither).\n"
+        f"- category is one of: {', '.join(VALID_CATEGORIES)}.\n"
+        "- Match a merchant with LOWER(merchant) LIKE '%name%'.\n\n"
+        "Rules: SELECT or WITH only, a single statement, no comments. Totals use SUM(amount) AS total_amount, "
+        "counts use COUNT(*) AS transaction_count; give every column a plain name. Lists are ordered newest "
+        "first and end with LIMIT 100.\n\n"
+        "Examples:\n"
+        f"Q: How much did I spend on food last month?\n"
+        f"SQL: SELECT SUM(amount) AS total_amount FROM transactions WHERE type IN ('debit', 'bill') "
+        f"AND category = 'Food' AND substr(date, 1, 7) = '{last_month}'\n"
+        f"Q: Spending by category this month\n"
+        f"SQL: SELECT category, SUM(amount) AS total_amount FROM transactions WHERE type IN ('debit', 'bill') "
+        f"AND category <> 'Transfers' AND substr(date, 1, 7) = '{this_month}' GROUP BY category "
+        f"ORDER BY total_amount DESC\n\n"
+        f"Question: {json.dumps(question)}\n"
+    )
+    if previous_sql:
+        prompt += f"\nYour previous query failed.\nQuery: {previous_sql}\nError: {error}\nWrite a corrected query.\n"
+    return prompt + "Output ONLY the raw SQL query. No explanations. No markdown."
+
+
+def _ask_for_chat_sql(llm: LlmFallbackParser, prompt: str) -> Optional[str]:
+    """Run the SQL-writing prompt; None when the model gave nothing usable."""
+    try:
+        cand = (llm.generate(prompt, timeout=20) or "").strip()
+    except Exception as e:
+        logger.warning("AI assistant model call failed: %s", type(e).__name__)
+        return None
+    cand = re.sub(r"```(?:sql)?", "", cand).replace("```", "").strip()
+    return cand if cand.lower().startswith(("select", "with")) else None
+
+
 @app.post("/api/chat", tags=["Frontend API"])
 def api_financial_chat(
     payload: ChatQueryRequest,
@@ -2401,28 +2783,14 @@ def api_financial_chat(
     if not user_query:
         raise HTTPException(status_code=400, detail="Query cannot be empty")
 
-    llm = OllamaFallbackParser()
+    llm = LlmFallbackParser()
     sql_query: Optional[str] = None
+    used_ai = False
+    today = datetime.now(IST).date()
 
     if llm.is_available():
-        prompt = (
-            "You are a SQLite expert assistant. Write a READ-ONLY SQLite SELECT query to answer the user request.\n"
-            "Database schema:\n"
-            "- transactions(id, date, amount, currency, type, merchant, account_last4, category, source, sources)\n"
-            "- bills(id, biller_name, amount_due, minimum_due, due_date, status)\n"
-            "- subscriptions(id, merchant, amount, frequency, last_charge_date)\n"
-            "- investments(id, date, institution, investment_type, amount, status)\n\n"
-            f"User question: '{user_query}'\n\n"
-            "Output ONLY the raw SQL query. No explanations. No markdown backticks. STRICT SELECT only."
-        )
-        try:
-            cand = (llm.generate(prompt, timeout=20) or "").strip()
-            if cand:
-                cand = re.sub(r"```(?:sql)?", "", cand).replace("```", "").strip()
-                if cand.lower().startswith(("select", "with")):
-                    sql_query = cand
-        except Exception:
-            sql_query = None
+        sql_query = _ask_for_chat_sql(llm, _chat_sql_prompt(user_query, today))
+        used_ai = sql_query is not None
 
     if not sql_query:
         q_low = user_query.lower()
@@ -2454,15 +2822,26 @@ def api_financial_chat(
         }
 
     try:
-        col_names, rows = run_sandboxed_query(stripped, visible_user_ids(current_user))
-        count = len(rows)
-        if count == 0:
-            answer = "No matching financial records found for your query."
-        else:
-            answer = f"Found {count} matching record{'s' if count != 1 else ''}."
+        try:
+            col_names, rows = run_sandboxed_query(stripped, visible_user_ids(current_user))
+        except Exception as first_err:
+            # A model's query is often one small mistake away from working: let it correct itself once
+            if not used_ai:
+                raise
+            fixed = _ask_for_chat_sql(llm, _chat_sql_prompt(user_query, today, stripped, str(first_err)[:200]))
+            fixed = (fixed or "").strip().rstrip(";").strip()
+            if not fixed or ";" in fixed or fixed == stripped:
+                raise
+            stripped = fixed
+            col_names, rows = run_sandboxed_query(stripped, visible_user_ids(current_user))
+        answer = summarize_rows(col_names, rows, truncated=len(rows) >= _CHAT_MAX_ROWS)
+        if not used_ai:
+            # Without a model the question was matched against a few keywords, not understood
+            answer = "The AI model is not available right now, so this is a simple keyword match and may not answer your exact question. " + answer
 
         return {
             "answer": answer,
+            "ai_used": used_ai,
             "sql": stripped,
             "columns": col_names,
             "rows": rows,

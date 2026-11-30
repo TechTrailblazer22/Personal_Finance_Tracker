@@ -20,6 +20,32 @@ services:
         generateValue: true
       - key: DATABASE_PATH
         value: /app/data/finance.db
+      # --- Sign-in options (set these in the Render dashboard; none are secrets except the mail key) ---
+      # Sign in with Google: the OAuth *web* client id from Google Cloud Console. Comma-separate more ids.
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Forgot password: who the email comes from, and one provider key (Brevo is free and needs no domain)
+      - key: MAIL_FROM
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      # Where the reset link in the email points (the website)
+      - key: PUBLIC_WEB_URL
+        value: https://aditya-finance-frontend.onrender.com
+      # --- Optional AI helpers ---
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
+      # --- DATA SAFETY ---------------------------------------------------------------------------------
+      # On Render a service's disk is erased on every deploy / restart unless it has a persistent disk, and
+      # the free plan cannot have one. Until you add one (paid plan: set `plan: starter` above and uncomment
+      # the `disk:` block below), the database is recreated empty after each deploy.
+      #
+      # disk:
+      #   name: finance-data
+      #   mountPath: /app/data
+      #   sizeGB: 1
       - key: ENV
         value: production
       - key: AUTH0_DOMAIN
@@ -37,10 +63,6 @@ services:
     buildCommand: cd frontend && npm install && npm run build
     staticPublishPath: ./frontend/dist
     envVars:
-      - key: VITE_AUTH0_DOMAIN
-        value: dev-tpvqv1smr5acmli1.us.auth0.com
-      - key: VITE_AUTH0_CLIENT_ID
-        value: rxa0dhIV3PrURcrDhQHamDBAe9qoTzF4
       - key: VITE_API_BASE_URL
         value: https://aditya-finance-backend.onrender.com
     routes:

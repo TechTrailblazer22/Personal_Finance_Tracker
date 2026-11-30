@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -110,6 +110,21 @@ function Notice({ tone = '', icon: Icon, children, action }) {
   );
 }
 
+/** Free hosting puts an idle server to sleep; its first answer can take a minute. Say so instead of looking stuck. */
+function SlowStartHint() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 6000);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!slow) return null;
+  return (
+    <Notice icon={WifiOff} tone="warn">
+      The server was asleep and is waking up. This can take up to a minute the first time, then it is quick.
+    </Notice>
+  );
+}
+
 function DashboardSkeleton() {
   return (
     <div className="dx-page" aria-busy="true" aria-label="Loading your dashboard">
@@ -124,7 +139,7 @@ function DashboardSkeleton() {
 }
 
 export default function Overview({ dashboard, loading, error, onRetry, onNavigate }) {
-  if (!dashboard && loading) return <div className="page-container page-transition-wrapper"><DashboardSkeleton /></div>;
+  if (!dashboard && loading) return <div className="page-container page-transition-wrapper"><SlowStartHint /><DashboardSkeleton /></div>;
 
   if (!dashboard) {
     return (
@@ -259,7 +274,7 @@ export default function Overview({ dashboard, loading, error, onRetry, onNavigat
           <section className="panel" aria-label="Largest transactions">
             <div className="dx-card-head">
               <span className="dx-card-title">Largest this month</span>
-              <span className="dx-card-note">Excludes transfers and card payments</span>
+              <span className="dx-card-note">{dashboard.cards_counted === 'at_payment' ? 'Excludes transfers and card purchases' : 'Excludes transfers and card payments'}</span>
             </div>
             {largest.debits.length === 0 && largest.credits.length === 0 ? (
               <div className="dx-kpi-sub">Nothing yet this month.</div>
@@ -377,9 +392,15 @@ export default function Overview({ dashboard, loading, error, onRetry, onNavigat
             <summary>How these numbers are calculated</summary>
             <ul>
               <li><b>Credit, debit and net</b> count real money movement only. Net = credit − debit. "This month" and "Year to date" run up to today (Indian time); rows dated in the future are ignored.</li>
-              <li><b>Not counted as spending or income:</b> transfers between your own accounts or wallets, and credit-card bill payments (the card purchases they settle are already counted).
-                {excluded.total > 0 && <> This year that is <b>{inr(excluded.total)}</b> ({excluded.transfers_count} transfer{excluded.transfers_count === 1 ? '' : 's'} {inr(excluded.transfers)}, {excluded.card_payments_count} card payment{excluded.card_payments_count === 1 ? '' : 's'} {inr(excluded.card_payments)}).</>}
-                {' '}If a transfer is miscounted, change its category to "Transfers" on the Transactions page.</li>
+              {dashboard.cards_counted === 'at_payment' ? (
+                <li><b>Not counted as spending or income:</b> transfers between your own accounts or wallets, and purchases made on a credit card. You chose to count cards when the bill is paid, so the bank debit that pays the card counts in the month it happens.
+                  {excluded.total > 0 && <> This year that is <b>{inr(excluded.total)}</b> ({excluded.transfers_count} transfer{excluded.transfers_count === 1 ? '' : 's'} {inr(excluded.transfers)}, {excluded.card_purchases_count} card purchase{excluded.card_purchases_count === 1 ? '' : 's'} {inr(excluded.card_purchases)}).</>}
+                  {' '}If a payment was made on a credit card but is not marked as one, use the card button on the Transactions page. You can change this in your profile.</li>
+              ) : (
+                <li><b>Not counted as spending or income:</b> transfers between your own accounts or wallets, and credit-card bill payments (the card purchases they settle are already counted).
+                  {excluded.total > 0 && <> This year that is <b>{inr(excluded.total)}</b> ({excluded.transfers_count} transfer{excluded.transfers_count === 1 ? '' : 's'} {inr(excluded.transfers)}, {excluded.card_payments_count} card payment{excluded.card_payments_count === 1 ? '' : 's'} {inr(excluded.card_payments)}).</>}
+                  {' '}If a transfer is miscounted, change its category to "Transfers" on the Transactions page.</li>
+              )}
               <li><b>Investments</b> (SIPs, mutual funds, IPO applications) are shown separately and never reduce net. SIP vs IPO is read from the payee name.</li>
               <li><b>Bank statements</b> parsed from email are bills, not money leaving, so they are not in debit.</li>
               <li><b>Versus last month</b> compares the same number of days of each month ({vs.basis}), so early in the month you are not compared with a whole month.</li>

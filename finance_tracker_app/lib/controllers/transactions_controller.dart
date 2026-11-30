@@ -310,6 +310,20 @@ class TransactionsController extends ChangeNotifier {
     return null;
   }
 
+  /// Mark a payment as made (or not made) on a credit card. The server recomputes the totals, so every tab reloads.
+  Future<String?> setCard(TxnItem item, bool isCard) async {
+    if (item.isCard == isCard) return null;
+    try {
+      await _services.api.setTransactionCard(item.id, isCard);
+    } catch (e) {
+      return _describe(e);
+    }
+    items = [for (final t in items) t.id == item.id ? t.withCard(isCard) : t];
+    notifyListeners();
+    _services.notifyDataChanged();
+    return null;
+  }
+
   Future<String?> markNotATransaction(TxnItem item) async {
     try {
       await _services.api.markNotATransaction(item.id);

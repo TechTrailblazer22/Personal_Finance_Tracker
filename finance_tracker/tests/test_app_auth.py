@@ -104,39 +104,40 @@ class TestAppPassword(IsolationTestCase):
 
     def test_google_user_sets_a_password_then_signs_in_to_the_app(self):
         self._google_user()
-        self.assertEqual(self._login(self.GOOGLE["email"], "secret1").status_code, 401)  # no password yet
+        self.assertEqual(self._login(self.GOOGLE["email"], "secret-one1").status_code, 401)  # no password yet
 
-        res = self.client.put("/api/auth/password", json={"new_password": "secret1"}, headers=bearer(create_access_token(self.GOOGLE)))
+        res = self.client.put("/api/auth/password", json={"new_password": "secret-one1"}, headers=bearer(create_access_token(self.GOOGLE)))
         self.assertEqual(res.status_code, 200, res.text)
 
-        login = self._login(self.GOOGLE["email"], "secret1")
+        login = self._login(self.GOOGLE["email"], "secret-one1")
         self.assertEqual(login.status_code, 200)
         self.assertEqual(login.json()["user"]["sub"], self.GOOGLE["sub"])  # same account, same data
 
     def test_changing_an_existing_password_needs_the_current_one(self):
         self._google_user()
         h = bearer(create_access_token(self.GOOGLE))
-        self.client.put("/api/auth/password", json={"new_password": "secret1"}, headers=h)
+        self.client.put("/api/auth/password", json={"new_password": "secret-one1"}, headers=h)
 
-        wrong = self.client.put("/api/auth/password", json={"new_password": "secret2", "current_password": "nope"}, headers=h)
+        wrong = self.client.put("/api/auth/password", json={"new_password": "secret-two2", "current_password": "nope"}, headers=h)
         self.assertEqual(wrong.status_code, 401)
-        missing = self.client.put("/api/auth/password", json={"new_password": "secret2"}, headers=h)
+        missing = self.client.put("/api/auth/password", json={"new_password": "secret-two2"}, headers=h)
         self.assertEqual(missing.status_code, 401)
-        ok = self.client.put("/api/auth/password", json={"new_password": "secret2", "current_password": "secret1"}, headers=h)
+        ok = self.client.put("/api/auth/password", json={"new_password": "secret-two2", "current_password": "secret-one1"}, headers=h)
         self.assertEqual(ok.status_code, 200)
-        self.assertEqual(self._login(self.GOOGLE["email"], "secret2").status_code, 200)
-        self.assertEqual(self._login(self.GOOGLE["email"], "secret1").status_code, 401)
+        self.assertEqual(self._login(self.GOOGLE["email"], "secret-two2").status_code, 200)
+        self.assertEqual(self._login(self.GOOGLE["email"], "secret-one1").status_code, 401)
 
     def test_short_passwords_and_anonymous_calls_are_refused(self):
         self._google_user()
         h = bearer(create_access_token(self.GOOGLE))
         self.assertEqual(self.client.put("/api/auth/password", json={"new_password": "abc"}, headers=h).status_code, 400)
         with patch.dict(os.environ, {"ENV": "production"}), patch.object(auth, "is_auth0_configured", return_value=False):
-            anon = self.client.put("/api/auth/password", json={"new_password": "secret1"})
+            anon = self.client.put("/api/auth/password", json={"new_password": "secret-one1"})
         self.assertEqual(anon.status_code, 401)
 
     def test_a_password_cannot_be_set_for_an_account_that_is_not_yours(self):
         self._google_user()
-        res = self.client.put("/api/auth/password", json={"new_password": "hijack1"}, headers=bearer(create_access_token(USER_A)))
-        self.assertEqual(res.status_code, 404)  # USER_A has no row in this database
-        self.assertEqual(self._login(self.GOOGLE["email"], "hijack1").status_code, 401)
+        res = self.client.put("/api/auth/password", json={"new_password": "hijack-pass1"}, headers=bearer(create_access_token(USER_A)))
+        self.assertEqual(res.status_code, 200)  # it sets USER_A's own password, nobody else's
+        self.assertEqual(self._login(self.GOOGLE["email"], "hijack-pass1").status_code, 401)
+        self.assertEqual(self._login(USER_A["email"], "hijack-pass1").status_code, 200)

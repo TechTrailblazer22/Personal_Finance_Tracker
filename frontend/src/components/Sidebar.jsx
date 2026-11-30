@@ -11,17 +11,14 @@ import {
   RefreshCw,
   Smartphone,
   ShieldCheck,
-  CheckCircle2,
-  Clock,
-  AlertTriangle,
   Zap,
   LogOut,
-  User,
   CalendarRange,
   PlusCircle,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
+import { phoneSummary } from '../utils/phoneSync';
 
 export default function Sidebar({
   activePage,
@@ -54,14 +51,9 @@ export default function Sidebar({
     { id: 'add-transaction', label: 'Add Transaction', icon: PlusCircle },
   ];
 
-  const getStatusBadge = () => {
-    if (!listenerHealth) return { dot: 'idle', text: 'Connecting...', icon: Clock };
-    if (listenerHealth.status === 'active') return { dot: 'active', text: 'Live Alerts Active', icon: CheckCircle2 };
-    if (listenerHealth.status === 'idle') return { dot: 'idle', text: 'Idle • Listening', icon: Clock };
-    return { dot: 'warning', text: 'Inactive (>7d)', icon: AlertTriangle };
-  };
-
-  const status = getStatusBadge();
+  // What this account's phone has sent here (SMS and payment notifications), not a server-wide figure
+  const phone = phoneSummary(listenerHealth);
+  const status = { dot: phone.tone === 'active' ? 'active' : phone.tone === 'warning' ? 'warning' : 'idle', text: phone.headline };
   const isGoogle = user?.provider === 'google' || user?.sub?.includes('google');
   const isMicrosoft = user?.provider === 'microsoft' || user?.sub?.includes('windowslive');
 
@@ -155,7 +147,7 @@ export default function Sidebar({
       <div className="listener-widget">
         <div className="listener-header">
           <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Smartphone size={14} /> Android Listener
+            <Smartphone size={14} /> Your phone
           </span>
           <div className="status-indicator">
             <span className={`status-dot ${status.dot}`}></span>
@@ -164,13 +156,11 @@ export default function Sidebar({
         <div style={{ fontWeight: 700, fontSize: '0.8rem', color: status.dot === 'active' ? '#34d399' : '#818cf8', marginBottom: '4px' }}>
           {status.text}
         </div>
-        <div className="listener-text">
-          {listenerHealth?.last_seen_str ? `Last alert: ${listenerHealth.last_seen_str}` : 'Listening for UPI push notifications'}
-        </div>
-        {listenerHealth?.total_count !== undefined && (
+        <div className="listener-text">{phone.detail || listenerHealth?.hint}</div>
+        {phone.counts && (
           <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <Zap size={12} style={{ color: '#34d399' }} />
-            Captured: <b style={{ color: '#f8fafc' }}>{listenerHealth.total_count}</b> mobile alerts
+            <Zap size={12} style={{ color: '#34d399', flexShrink: 0 }} />
+            <span>{phone.counts}</span>
           </div>
         )}
       </div>

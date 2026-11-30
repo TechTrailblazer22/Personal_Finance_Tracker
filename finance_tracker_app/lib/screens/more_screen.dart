@@ -30,12 +30,17 @@ class _MoreScreenState extends State<MoreScreen> {
   bool _developer = false;
   int _aboutTaps = 0;
 
+  /// Count credit cards when the bill is paid (true) or when the card is used (false). Null until the server answers.
+  bool? _cardsAtPayment;
+  bool _savingCards = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_services == null) {
       _services = ServicesScope.of(context);
       _permissionsOk = _checkPermissions();
+      _loadCardSetting();
       _services!.dataVersion.addListener(_refreshPermissions);
       _services!.storage.isDeveloperMode().then((on) {
         if (mounted) setState(() => _developer = on);
@@ -64,6 +69,33 @@ class _MoreScreenState extends State<MoreScreen> {
       return sms == PermStatus.granted && access == PermStatus.granted;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<void> _loadCardSetting() async {
+    try {
+      final atPayment = await _services!.api.cardsAtPayment();
+      if (mounted) setState(() => _cardsAtPayment = atPayment);
+    } catch (_) {
+      // offline: the switch stays disabled until the next visit
+    }
+  }
+
+  Future<void> _setCardSetting(bool atPayment) async {
+    if (_savingCards) return;
+    setState(() => _savingCards = true);
+    try {
+      final saved = await _services!.api.setCardsAtPayment(atPayment);
+      if (!mounted) return;
+      setState(() => _cardsAtPayment = saved);
+      _services!.notifyDataChanged(); // every total on Home and Transactions now means something else
+      _toast(saved ? 'Credit cards now count when you pay the bill' : 'Credit cards now count when you use the card');
+    } on ApiException catch (e) {
+      _toast(e.message);
+    } catch (_) {
+      _toast('Something went wrong. Please try again.');
+    } finally {
+      if (mounted) setState(() => _savingCards = false);
     }
   }
 
@@ -207,6 +239,18 @@ class _MoreScreenState extends State<MoreScreen> {
               children: [
                 tile(Icons.event_note_outlined, 'Bills', subtitle: 'Due dates and payments', onTap: () => _push(const BillsScreen()), key: const Key('open_bills')),
                 tile(Icons.autorenew, 'Subscriptions', subtitle: 'Recurring charges and price rises', onTap: () => _push(const SubscriptionsScreen()), key: const Key('open_subscriptions')),
+                SwitchListTile(
+                  key: const Key('cards_at_payment'),
+                  secondary: const Icon(Icons.credit_card_outlined),
+                  title: const Text('Count credit cards when I pay the bill'),
+                  subtitle: Text(
+                    _cardsAtPayment == true
+                        ? 'Card purchases are left out of your spending. The bank debit that pays the card bill counts in the month it happens.'
+                        : 'Off: a card purchase counts on the day you make it, and the bill payment is not counted again.',
+                  ),
+                  value: _cardsAtPayment ?? false,
+                  onChanged: _cardsAtPayment == null || _savingCards ? null : _setCardSetting,
+                ),
               ],
             ),
           ),

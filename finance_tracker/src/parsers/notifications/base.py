@@ -29,7 +29,7 @@ HOW TO ADD A NEW NOTIFICATION APP PARSER (e.g. CRED, BHIM, Amazon Pay, etc.):
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 import re
 from typing import Any, Optional
@@ -38,6 +38,8 @@ from src.models import TransactionRecord
 
 logger = logging.getLogger("finance_tracker.parsers.notifications")
 
+
+_IST = timezone(timedelta(hours=5, minutes=30))
 
 class BaseNotificationParser(ABC):
     """Abstract base class for all Android financial notification parsers."""
@@ -76,10 +78,14 @@ class BaseNotificationParser(ABC):
 
     @staticmethod
     def epoch_ms_to_iso(epoch_ms: int) -> str:
-        """Convert epoch millisecond timestamp to ISO datetime string (YYYY-MM-DDTHH:MM:SS)."""
+        """Convert an epoch millisecond timestamp to 'YYYY-MM-DDTHH:MM:SS' in Indian time.
+
+        Every stored date is a calendar day in India, so a payment at 12:30 a.m. on the 1st belongs to the
+        1st. (It used to be stored in UTC, which put it on the last day of the previous month.)
+        """
         if not epoch_ms or epoch_ms <= 0:
-            return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-        dt = datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc)
+            return datetime.now(_IST).strftime("%Y-%m-%dT%H:%M:%S")
+        dt = datetime.fromtimestamp(epoch_ms / 1000.0, tz=_IST)
         return dt.strftime("%Y-%m-%dT%H:%M:%S")
 
     @staticmethod

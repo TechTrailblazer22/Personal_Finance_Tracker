@@ -53,9 +53,13 @@ class IsolationTestCase(unittest.TestCase):
 
         self.env = patch.dict(os.environ, {"API_TOKEN": "iso_test_token", "OWNER_EMAIL": ""})
         self.env.start()
+        # sign-in bookkeeping must use this test database too, not the developer's real one
+        self.auth_db = patch("src.auth._get_session_factory", return_value=self.Session)
+        self.auth_db.start()
         self.today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def tearDown(self) -> None:
+        self.auth_db.stop()
         self.env.stop()
         app.dependency_overrides.clear()
         self.engine.dispose()
@@ -73,6 +77,7 @@ class IsolationTestCase(unittest.TestCase):
                 source=kw.pop("source", "notification"),
                 sources=kw.pop("sources", "notification"),
                 account_last4=kw.pop("account_last4", None),
+                is_card=kw.pop("is_card", False),
                 dedup_hash=f"{user_id}|{merchant}|{amount}|{kw.get('n', '')}|{datetime.now().timestamp()}",
             )
             s.add(t)

@@ -360,8 +360,9 @@ class TestTimeDisplay(IsolationTestCase):
                               category="Other", source="x", sources="x", dedup_hash=merchant, **kw))
             s.commit()
 
-    def test_notification_utc_timestamp_is_shown_in_ist(self):
-        self._row(merchant="Notif", date="2026-10-16T20:30:00")  # 20:30 UTC = 02:00 IST next day
+    def test_notification_timestamp_is_stored_and_shown_in_ist(self):
+        # Notification times are stored in Indian time (20:30 UTC on the 16th arrives as 02:00 on the 17th)
+        self._row(merchant="Notif", date="2026-10-17T02:00:00")
         item = self.client.get("/api/transactions", headers=self._headers()).json()["items"][0]
         self.assertEqual((item["display_date"], item["time"]), ("2026-10-17", "02:00"))
 

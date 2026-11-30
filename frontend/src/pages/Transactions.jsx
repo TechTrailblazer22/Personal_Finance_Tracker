@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Download, RefreshCw, Calendar, Receipt, UploadCloud, Ban, Trash2, X, WifiOff } from 'lucide-react';
+import { Search, Download, RefreshCw, Calendar, Receipt, UploadCloud, Ban, CreditCard, Trash2, X, WifiOff } from 'lucide-react';
 import SourceBadge from '../components/SourceBadge';
 import EmptyState from '../components/EmptyState';
 import { SkeletonTable } from '../components/Skeleton';
@@ -248,6 +248,23 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
       onShowToast?.(`Updated transaction category to "${newCategory}"`, 'success');
     } catch (err) {
       onShowToast?.(`Failed to update category: ${err.message}`, 'error');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  // Say whether a payment was made on a credit card (when the app could not tell). Home's numbers depend on it.
+  const handleCardToggle = async (t) => {
+    const next = !t.is_card;
+    try {
+      setUpdatingId(t.id);
+      await api.setTransactionCard(t.id, next);
+      setTransactions(prev => prev.map(x => (x.id === t.id ? { ...x, is_card: next } : x)));
+      loadTransactions(true); // the totals and the "left out of Home" note depend on it
+      onSynced?.(); // so does Home
+      onShowToast?.(next ? `Marked "${t.merchant}" as a credit-card purchase.` : `Marked "${t.merchant}" as not a credit-card purchase.`, 'success');
+    } catch (err) {
+      onShowToast?.(`Could not update transaction: ${err.message}`, 'error');
     } finally {
       setUpdatingId(null);
     }
@@ -566,6 +583,7 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
                   <th>UPI Ref</th>
                   <th>Account</th>
                   <th style={{ textAlign: 'right' }}>Amount</th>
+                  <th style={{ textAlign: 'center' }}>Card?</th>
                   <th style={{ textAlign: 'center' }}>Wrong?</th>
                 </tr>
               </thead>
@@ -576,7 +594,7 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
                     <React.Fragment key={groupDate}>
                       {/* Date Header Separator Row */}
                       <tr className="date-group-header">
-                        <td colSpan={9} style={{ padding: '8px 16px' }}>
+                        <td colSpan={10} style={{ padding: '8px 16px' }}>
                           <span className="date-group-pill">
                             <Calendar size={12} /> {groupDate}
                           </span>
@@ -613,6 +631,11 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
                             <span className={`badge badge-${t.type}`}>
                               {t.type.toUpperCase()}
                             </span>
+                            {t.is_card && (
+                              <span className="badge badge-card" title="Made on a credit card" style={{ marginLeft: '6px' }}>
+                                CARD
+                              </span>
+                            )}
                           </td>
                           <td>
                             <select
@@ -637,6 +660,20 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
                           </td>
                           <td style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.92rem', color: t.type === 'credit' ? '#34d399' : '#fff' }}>
                             {t.type === 'credit' ? '+' : '-'}{inr(t.amount)}
+                          </td>
+                          <td style={{ textAlign: 'center' }}>
+                            {(t.type === 'debit' || t.type === 'credit') && (
+                              <button
+                                className="btn btn-secondary btn-icon"
+                                title={t.is_card ? 'Made on a credit card. Click if it was not' : 'Click if this was paid with a credit card'}
+                                aria-pressed={Boolean(t.is_card)}
+                                disabled={updatingId === t.id}
+                                onClick={() => handleCardToggle(t)}
+                                style={t.is_card ? { color: '#a5b4fc', borderColor: 'rgba(99, 102, 241, 0.5)' } : undefined}
+                              >
+                                <CreditCard size={14} />
+                              </button>
+                            )}
                           </td>
                           <td style={{ textAlign: 'center' }}>
                             <button

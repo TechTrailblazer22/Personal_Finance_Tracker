@@ -283,6 +283,8 @@ void main() {
       await tester.tap(find.byKey(const Key('account_avatar')));
       await tester.pumpAndSettle();
       expect(find.text('Developer options unlocked'), findsOneWidget);
+      // The entry sits at the bottom of a list that is longer than this screen
+      await tester.scrollUntilVisible(find.byKey(const Key('open_advanced')), 200, scrollable: find.byType(Scrollable).first);
       expect(find.byKey(const Key('open_advanced')), findsOneWidget);
       expect(await services.storage.isDeveloperMode(), isTrue);
     });

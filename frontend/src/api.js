@@ -63,7 +63,9 @@ async function authFetch(url, options = {}) {
 async function handleResponse(response) {
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    const message = errorData.detail || `Request failed with status ${response.status}`;
+    // FastAPI sends validation problems as a list of { msg }; show them as text
+    const detail = Array.isArray(errorData.detail) ? errorData.detail.map((d) => d?.msg).filter(Boolean).join('; ') : errorData.detail;
+    const message = detail || `Request failed with status ${response.status}`;
 
     // Auto-clear expired or invalid session token on 401 Unauthorized
     // ONLY for authenticated user sessions, NOT during login/register/config attempts
@@ -72,11 +74,14 @@ async function handleResponse(response) {
         const isAuthAttempt = response.url && (
           response.url.includes('/auth/login') ||
           response.url.includes('/auth/register') ||
+          response.url.includes('/auth/google') ||
+          response.url.includes('/auth/forgot-password') ||
+          response.url.includes('/auth/reset-password') ||
           response.url.includes('/auth/config')
         );
         if (!isAuthAttempt) {
           const hadToken = getActiveToken();
-          if (hadToken && (message.includes('expired') || message.includes('Signature') || message.includes('Invalid authentication token'))) {
+          if (hadToken && (message.includes('expired') || message.includes('Signature') || message.includes('Invalid authentication token') || message.includes('session has ended'))) {
             localStorage.removeItem('nexus_auth_token');
             localStorage.removeItem('nexus_auth_user');
             sessionStorage.removeItem('nexus_auth_token');
@@ -109,6 +114,33 @@ export const api = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password }),
+    });
+    return handleResponse(res);
+  },
+
+  async googleLogin(idToken) {
+    const res = await fetch(`${BASE_URL}/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id_token: idToken }),
+    });
+    return handleResponse(res);
+  },
+
+  async forgotPassword(email) {
+    const res = await fetch(`${BASE_URL}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    return handleResponse(res);
+  },
+
+  async resetPassword({ token, newPassword }) {
+    const res = await fetch(`${BASE_URL}/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, new_password: newPassword }),
     });
     return handleResponse(res);
   },
@@ -301,6 +333,31 @@ export const api = {
   async clearSmsImports() {
     const res = await authFetch(`${BASE_URL}/transactions/imported/sms`, {
       method: 'DELETE',
+    });
+    return handleResponse(res);
+  },
+
+  // Preferences that change how the numbers are counted (e.g. credit cards at purchase or at bill payment)
+  async getSettings() {
+    const res = await authFetch(`${BASE_URL}/settings`);
+    return handleResponse(res);
+  },
+
+  async updateSettings(settings) {
+    const res = await authFetch(`${BASE_URL}/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    return handleResponse(res);
+  },
+
+  // Say whether a transaction was made on a credit card (when the app could not tell by itself)
+  async setTransactionCard(txnId, isCard) {
+    const res = await authFetch(`${BASE_URL}/transactions/${txnId}/card`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_card: isCard }),
     });
     return handleResponse(res);
   },

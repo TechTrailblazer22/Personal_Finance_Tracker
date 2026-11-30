@@ -66,6 +66,12 @@ class User(Base):
     picture = Column(String(512), nullable=True)
     provider = Column(String(50), nullable=True)  # google-oauth2, local, etc.
     password_hash = Column(String(255), nullable=True)
+    # True once we know the person controls this mailbox (Google says so, or they used an emailed link)
+    email_verified = Column(Boolean, nullable=False, default=False)
+    # Bumped when a password is reset: sessions signed before that moment stop working
+    session_epoch = Column(Integer, nullable=False, default=0)
+    # Count credit-card spending when the card's bill is paid from the bank, not when the card is swiped
+    count_cards_at_payment = Column(Boolean, nullable=False, default=False)
     created_at = Column(
         DateTime,
         default=lambda: datetime.now(timezone.utc),
@@ -101,6 +107,9 @@ class Transaction(Base):
     txn_time = Column(String(8), nullable=True)
     # Fingerprint of the SMS *shape* (digits/URLs collapsed); lets "not a transaction" block future look-alikes
     template_hash = Column(String(32), nullable=True, index=True)
+    # The money moved on a credit card. When the user counts card spending at payment time, these rows are
+    # left out of spend and income, and the later bank debit that pays the card's bill counts instead.
+    is_card = Column(Boolean, nullable=False, default=False)
     upi_ref = Column(String(64), nullable=True, index=True)
     confidence = Column(String(10), nullable=False, default="high")  # high, medium, low
     dedup_hash = Column(String(64), nullable=False, unique=True, index=True)
@@ -118,6 +127,19 @@ class Transaction(Base):
         Index("idx_txn_upi_ref", "upi_ref"),
         Index("idx_txn_user_id", "user_id"),
     )
+
+
+class PasswordReset(Base):
+    """A pending "forgot password" link. Only a hash of the secret is stored; each link works once."""
+
+    __tablename__ = "password_resets"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False, index=True)  # users.auth0_id
+    token_hash = Column(String(64), nullable=False, unique=True, index=True)
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
 
 class AppMeta(Base):
@@ -350,6 +372,10 @@ def _migrate_db(engine: Engine) -> None:
                 conn.execute(text("ALTER TABLE transactions ADD COLUMN template_hash VARCHAR(32)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_transactions_template_hash ON transactions (template_hash)"))
 
+            if columns and "is_card" not in columns:
+                logger.info("Migrating transactions table: adding 'is_card' column...")
+                conn.execute(text("ALTER TABLE transactions ADD COLUMN is_card BOOLEAN NOT NULL DEFAULT 0"))
+
             # Migration: user_id for subscriptions
             sub_res = conn.execute(text("PRAGMA table_info(subscriptions)"))
             sub_cols = [row[1] for row in sub_res.fetchall()]
@@ -383,6 +409,17 @@ def _migrate_db(engine: Engine) -> None:
             if usr_cols and "password_hash" not in usr_cols:
                 logger.info("Migrating users table: adding 'password_hash' column...")
                 conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
+            if usr_cols and "email_verified" not in usr_cols:
+                logger.info("Migrating users table: adding 'email_verified' column...")
+                conn.execute(text("ALTER TABLE users ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT 0"))
+                # Accounts that came from Google / Microsoft had their email verified by that provider
+                conn.execute(text("UPDATE users SET email_verified = 1 WHERE provider IS NOT NULL AND provider != 'local'"))
+            if usr_cols and "session_epoch" not in usr_cols:
+                logger.info("Migrating users table: adding 'session_epoch' column...")
+                conn.execute(text("ALTER TABLE users ADD COLUMN session_epoch INTEGER NOT NULL DEFAULT 0"))
+            if usr_cols and "count_cards_at_payment" not in usr_cols:
+                logger.info("Migrating users table: adding 'count_cards_at_payment' column...")
+                conn.execute(text("ALTER TABLE users ADD COLUMN count_cards_at_payment BOOLEAN NOT NULL DEFAULT 0"))
 
             # Migration: the phone app used to store the account email as user_id, while web
             # accounts are keyed by their auth id. Re-attribute those rows to the real account.
@@ -397,9 +434,48 @@ def _migrate_db(engine: Engine) -> None:
                         f"WHERE user_id LIKE '%@%' AND EXISTS ({owner})"
                     ))
 
+            # The ledger is always read for one user, newest first, often within a date range
+            if existing_tables and "transactions" in existing_tables:
+                conn.execute(text("CREATE INDEX IF NOT EXISTS idx_txn_user_date_id ON transactions (user_id, date, id)"))
+
             conn.commit()
     except Exception as e:
         logger.warning("Database migration encountered warning: %s", e)
+
+
+def migrate_dates_to_ist(engine: Engine) -> int:
+    """One-time: rows with a time of day ('...T18:30:43') were stored in UTC; store them in Indian time.
+
+    Every date filter, month total and the dashboard read the stored text, so a payment made shortly after
+    midnight in India sat in the previous day (or month) of the UTC text. Runs once per database (a flag in
+    app_meta) and returns how many rows it changed.
+    """
+    from datetime import timedelta
+
+    ist = timezone(timedelta(hours=5, minutes=30))
+    changed = 0
+    with Session(engine) as session:
+        if session.get(AppMeta, "dates_in_ist") is not None:
+            return 0
+        rows = session.execute(
+            select(Transaction.id, Transaction.date).where(Transaction.date.like("____-__-__T%") | Transaction.date.like("____-__-__ %"))
+        ).all()
+        for row_id, raw in rows:
+            clean = (raw or "").replace("Z", "").split("+")[0]
+            try:
+                parsed = datetime.strptime(clean[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            except ValueError:
+                continue
+            session.execute(
+                text("UPDATE transactions SET date = :d WHERE id = :i"),
+                {"d": parsed.astimezone(ist).strftime("%Y-%m-%dT%H:%M:%S"), "i": row_id},
+            )
+            changed += 1
+        session.add(AppMeta(key="dates_in_ist", value=datetime.now(timezone.utc).isoformat()))
+        session.commit()
+    if changed:
+        logger.info("Converted %d stored timestamps from UTC to Indian time", changed)
+    return changed
 
 
 def get_instance_id(session: Session) -> str:
@@ -423,6 +499,10 @@ def init_db(engine: Optional[Engine] = None) -> None:
     eng = engine or get_engine()
     Base.metadata.create_all(bind=eng)
     _migrate_db(eng)
+    try:
+        migrate_dates_to_ist(eng)
+    except Exception as e:  # never stop the server from starting; the flag is not set, so it retries next time
+        logger.error("Could not convert stored timestamps to Indian time: %s", type(e).__name__)
     logger.info("Database initialized successfully at %s", eng.url)
 
 

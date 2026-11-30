@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap, Smartphone, Mail, FileText } from 'lucide-react';
+import { Zap, Smartphone, Mail, FileText, MessageSquareText } from 'lucide-react';
 
 export default function SourceBadge({ badgeText }) {
   const badge = String(badgeText || '').toLowerCase();
@@ -20,11 +20,19 @@ export default function SourceBadge({ badgeText }) {
     );
   }
 
-  if (badge.includes('notification') || badge.includes('mobile') || badge.includes('sms')) {
-    const isSms = badge.includes('sms');
+  // Checked before "mobile": the server labels these rows "SMS" and payment notifications "Mobile"
+  if (badge.includes('sms')) {
     return (
-      <span className="badge badge-mobile" title={isSms ? "Imported via Android SMS History" : "Captured via Android Payment Notification"}>
-        <Smartphone size={12} /> {isSms ? "Mobile SMS" : "Mobile"}
+      <span className="badge badge-mobile" title="Imported from your Android SMS inbox">
+        <MessageSquareText size={12} /> SMS
+      </span>
+    );
+  }
+
+  if (badge.includes('notification') || badge.includes('mobile')) {
+    return (
+      <span className="badge badge-mobile" title="Captured from an Android payment notification">
+        <Smartphone size={12} /> Mobile
       </span>
     );
   }

@@ -11,6 +11,7 @@ import re
 from typing import TYPE_CHECKING, Optional
 
 from src.models import TransactionRecord
+from src.parsers import sms_rules
 from src.parsers.base import BaseParser
 
 if TYPE_CHECKING:
@@ -111,6 +112,13 @@ class CreditCardSpendParser(BaseParser):
             category="Other",  # Enriched by Categorizer
             source_email_id=email.id,
             confidence="high",
+            # This parser only handles card alerts; "card ending" alone can be a debit card, so an alert that
+            # names a debit card (and no credit card) is not flagged
+            is_card=not sms_rules.is_paying_a_card_bill(combined_text)
+            and (
+                sms_rules.is_credit_card_message(combined_text, email.sender_email)
+                or "debit card" not in combined_text.lower()
+            ),
             extra_details={
                 "parser": self.name,
                 "card_issuer": email.sender_name or email.sender_email,

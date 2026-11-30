@@ -5,9 +5,10 @@ import { SkeletonTable } from '../components/Skeleton';
 import { useCountUp } from '../hooks/useCountUp';
 import { inr } from '../utils/money';
 import { api } from '../api';
+import { useRefreshOn } from '../hooks/useRefreshOn';
 import '../dashboard.css';
 
-export default function Subscriptions() {
+export default function Subscriptions({ refreshKey }) {
   const [data, setData] = useState({ items: [], total_monthly: 0 });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -16,9 +17,9 @@ export default function Subscriptions() {
   const active = items.filter((s) => s.is_active);
   const animatedMonthly = useCountUp(data.total_monthly || 0, 800, 2);
 
-  const loadSubscriptions = async () => {
+  const loadSubscriptions = async (silent = false) => {
     try {
-      setLoading(true);
+      if (silent !== true) setLoading(true);
       setLoadError('');
       setData(await api.getSubscriptions());
     } catch (err) {
@@ -31,6 +32,7 @@ export default function Subscriptions() {
   useEffect(() => {
     loadSubscriptions();
   }, []);
+  useRefreshOn(refreshKey, () => loadSubscriptions(true));
 
   return (
     <div className="page-container page-transition-wrapper">

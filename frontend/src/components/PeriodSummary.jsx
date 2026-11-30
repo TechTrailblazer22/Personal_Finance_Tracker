@@ -23,7 +23,12 @@ export function reconcileNote(summary) {
   const parts = [out.debit > 0 && `${inr(out.debit)} of the debit`, out.credit > 0 && `${inr(out.credit)} of the credit`].filter(Boolean).join(' and ');
   const homeDebit = inr((summary.total_debit || 0) - out.debit);
   const homeCredit = out.credit > 0 ? ` and credit ${inr((summary.total_credit || 0) - out.credit)}` : '';
-  return `${parts} (${out.count} transaction${out.count === 1 ? '' : 's'}) is money moved between your own accounts or a credit-card bill payment. It is counted here but not on Home, which would show debit ${homeDebit}${homeCredit}.`;
+  // How the user counts credit cards decides what Home leaves out
+  const what =
+    summary.cards_counted === 'at_payment'
+      ? 'money moved between your own accounts or a credit-card purchase (counted when the card bill is paid)'
+      : 'money moved between your own accounts or a credit-card bill payment';
+  return `${parts} (${out.count} transaction${out.count === 1 ? '' : 's'}) is ${what}. It is counted here but not on Home, which would show debit ${homeDebit}${homeCredit}.`;
 }
 
 /**

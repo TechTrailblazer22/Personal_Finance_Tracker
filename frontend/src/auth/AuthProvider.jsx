@@ -1,5 +1,6 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { setAuthTokenGetter, api } from '../api';
+import { parseResetToken } from '../utils/resetLink';
 
 const AuthContext = createContext(null);
 
@@ -11,209 +12,118 @@ export function useAuth() {
   return context;
 }
 
-// Preset demo accounts for zero-config preview
-const DEMO_ACCOUNTS = {
-  google: {
-    sub: 'google-oauth2|10928374659281726354',
-    name: 'Alex Morgan',
-    email: 'alex.morgan@gmail.com',
-    picture: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-    provider: 'google',
-    token: 'demo-token-google',
-  },
-  microsoft: {
-    sub: 'windowslive|98765432101234567890',
-    name: 'Alex Morgan',
-    email: 'alex.morgan@outlook.com',
-    picture: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-    provider: 'microsoft',
-    token: 'demo-token-microsoft',
-  },
+const readSaved = (key) => {
+  try {
+    return localStorage.getItem(key) || sessionStorage.getItem(key) || null;
+  } catch {
+    return null;
+  }
 };
+
+/** A reset token in the page address (#reset=...), taken once and removed from the address bar. */
+function takeResetTokenFromUrl() {
+  if (typeof window === 'undefined') return null;
+  const token = parseResetToken(window.location.hash);
+  if (token) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  return token;
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
     try {
-      const saved = localStorage.getItem('nexus_auth_user') || sessionStorage.getItem('nexus_auth_user');
+      const saved = readSaved('nexus_auth_user');
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
     }
   });
-
-  const [token, setToken] = useState(() => {
-    return localStorage.getItem('nexus_auth_token') || sessionStorage.getItem('nexus_auth_token') || null;
-  });
-
-  const [isLoading, setIsLoading] = useState(false);
+  const [token, setToken] = useState(() => readSaved('nexus_auth_token'));
+  const [isLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [config, setConfig] = useState({ googleEnabled: false, googleClientId: '', passwordResetAvailable: true, minPasswordLength: 8, loaded: false });
+  // Set when the person arrived from a "reset your password" email
+  const [resetToken, setResetToken] = useState(() => takeResetTokenFromUrl());
 
-  // Synchronize API client token getter with current active token
   useEffect(() => {
     setAuthTokenGetter(async () => token);
   }, [token]);
 
-  // Check URL for OAuth callbacks (Google OAuth / Auth0 redirect)
+  // What sign-in options this server offers (Google needs a client id; reset needs email)
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const hash = window.location.hash ? window.location.hash.substring(1) : '';
-    if (hash && (hash.includes('id_token=') || hash.includes('access_token='))) {
-      const params = new URLSearchParams(hash);
-      const idToken = params.get('id_token') || params.get('access_token');
-      if (idToken) {
-        try {
-          const parts = idToken.split('.');
-          if (parts.length === 3) {
-            const payload = JSON.parse(decodeURIComponent(escape(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')))));
-            const email = payload.email || 'google.user@example.com';
-            const googleUser = {
-              sub: payload.sub || `google|${email}`,
-              name: payload.name || payload.nickname || email.split('@')[0],
-              email: email,
-              picture: payload.picture || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(email)}`,
-              provider: 'google',
-            };
-            setUser(googleUser);
-            setToken(idToken);
-            localStorage.setItem('nexus_auth_user', JSON.stringify(googleUser));
-            localStorage.setItem('nexus_auth_token', idToken);
-            window.history.replaceState(null, '', window.location.pathname);
-          }
-        } catch (e) {
-          console.error('Failed to decode OAuth callback token:', e);
-        }
-      }
-    }
-
-    // Capture OAuth error query/hash params if any
-    const searchParams = new URLSearchParams(window.location.search);
-    const hashParams = new URLSearchParams(hash);
-    const oauthError = searchParams.get('error_description') || hashParams.get('error_description') || searchParams.get('error');
-    if (oauthError) {
-      setError(decodeURIComponent(oauthError));
-      window.history.replaceState(null, '', window.location.pathname);
-    }
-  }, []);
-
-  // Listen for global auth:expired events from api service
-  useEffect(() => {
-    const handleAuthExpired = (e) => {
-      logout();
-      setError('Your session has expired. Please log in again.');
-    };
-    window.addEventListener('auth:expired', handleAuthExpired);
-    return () => window.removeEventListener('auth:expired', handleAuthExpired);
-  }, []);
-
-  // Only verify session ONCE on initial page load if loaded from localStorage
-  useEffect(() => {
-    const storedToken = localStorage.getItem('nexus_auth_token') || sessionStorage.getItem('nexus_auth_token');
-    if (!storedToken) return;
-
-    let isMounted = true;
-    api.getAuthMe()
-      .then((res) => {
-        if (isMounted && res?.user) {
-          setUser((prev) => ({
-            ...(prev || {}),
-            ...res.user,
-          }));
-        }
-      })
-      .catch((err) => {
-        console.warn('Initial session verification notice:', err.message);
-        const msg = String(err.message || '');
-        if (msg.includes('401') || msg.includes('Invalid authentication token signature')) {
-          logout();
-        }
-      });
-
+    let alive = true;
+    api
+      .getAuthConfig()
+      .then((c) => alive && setConfig({ ...c, loaded: true }))
+      .catch(() => alive && setConfig((prev) => ({ ...prev, loaded: true })));
     return () => {
-      isMounted = false;
+      alive = false;
     };
-  }, []); // Run ONLY once on mount
+  }, []);
 
-
-  /**
-   * Register a new user account with Name, Email, and Password.
-   */
-  const register = async ({ name, email, password }) => {
-    setError(null);
-    try {
-      const res = await api.register({ name, email, password });
-      if (res?.token && res?.user) {
+  const saveSession = useCallback((res) => {
+    if (res?.token && res?.user) {
+      try {
         localStorage.setItem('nexus_auth_user', JSON.stringify(res.user));
         localStorage.setItem('nexus_auth_token', res.token);
-        setUser(res.user);
-        setToken(res.token);
+      } catch {
+        // storage blocked: the session still works until the tab closes
       }
-      return res;
-    } catch (err) {
-      setError(err.message);
-      throw err;
+      setUser(res.user);
+      setToken(res.token);
     }
-  };
+    return res;
+  }, []);
 
-  /**
-   * Log in with existing Email and Password.
-   */
-  const login = async ({ email, password }) => {
-    setError(null);
-    try {
-      const res = await api.login({ email, password });
-      if (res?.token && res?.user) {
-        localStorage.setItem('nexus_auth_user', JSON.stringify(res.user));
-        localStorage.setItem('nexus_auth_token', res.token);
-        setUser(res.user);
-        setToken(res.token);
-      }
-      return res;
-    } catch (err) {
-      setError(err.message);
-      throw err;
-    }
-  };
-
-
-  /**
-   * Login with Google (Cloud OAuth with Sandbox fallback)
-   */
-  const loginWithGoogle = () => {
-    setError(null);
-    const domain = import.meta.env.VITE_AUTH0_DOMAIN || 'dev-tpvqv1smr5acmli1.us.auth0.com';
-    const clientId = import.meta.env.VITE_AUTH0_CLIENT_ID || 'rxa0dhIV3PrURcrDhQHamDBAe9qoTzF4';
-
-    if (domain && clientId && !domain.includes('your-tenant') && !domain.includes('placeholder')) {
-      const redirectUri = encodeURIComponent(window.location.origin);
-      const authUrl = `https://${domain}/authorize?client_id=${clientId}&response_type=token%20id_token&redirect_uri=${redirectUri}&scope=openid%20profile%20email&connection=google-oauth2&nonce=${Date.now()}`;
-      window.location.href = authUrl;
-    } else {
-      loginWithDemo('google');
-    }
-  };
-
-  const signUpWithGoogle = loginWithGoogle;
-
-  /**
-   * Demo one-click access
-   */
-  const loginWithDemo = (type = 'google') => {
-    const demo = DEMO_ACCOUNTS[type] || DEMO_ACCOUNTS.google;
-    setUser(demo);
-    setToken(demo.token);
-    localStorage.setItem('nexus_auth_user', JSON.stringify(demo));
-    localStorage.setItem('nexus_auth_token', demo.token);
-  };
-
-  const logout = () => {
+  const logout = useCallback(() => {
     setUser(null);
     setToken(null);
     setError(null);
-    localStorage.removeItem('nexus_auth_user');
-    localStorage.removeItem('nexus_auth_token');
-    sessionStorage.removeItem('nexus_auth_user');
-    sessionStorage.removeItem('nexus_auth_token');
+    try {
+      localStorage.removeItem('nexus_auth_user');
+      localStorage.removeItem('nexus_auth_token');
+      sessionStorage.removeItem('nexus_auth_user');
+      sessionStorage.removeItem('nexus_auth_token');
+    } catch {
+      // nothing to clear
+    }
+  }, []);
+
+  // The API client reports a rejected session (expired, or ended by a password change)
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      logout();
+      setError('Your session has ended. Please sign in again.');
+    };
+    window.addEventListener('auth:expired', handleAuthExpired);
+    return () => window.removeEventListener('auth:expired', handleAuthExpired);
+  }, [logout]);
+
+  // Check a saved session once on load
+  useEffect(() => {
+    if (!readSaved('nexus_auth_token')) return;
+    let alive = true;
+    api
+      .getAuthMe()
+      .then((res) => {
+        if (alive && res?.user) setUser((prev) => ({ ...(prev || {}), ...res.user }));
+      })
+      .catch((err) => {
+        const msg = String(err.message || '');
+        if (msg.includes('401') || msg.includes('Invalid authentication token') || msg.includes('session has ended') || msg.includes('expired')) logout();
+      });
+    return () => {
+      alive = false;
+    };
+  }, [logout]);
+
+  const run = async (call) => {
+    setError(null);
+    try {
+      return saveSession(await call());
+    } catch (err) {
+      setError(err.message);
+      throw err;
+    }
   };
 
   const value = {
@@ -222,19 +132,17 @@ export function AuthProvider({ children }) {
     user,
     error,
     setError,
-    register,
-    login,
-    loginWithGoogle,
-    signUpWithGoogle,
-    loginWithDemo,
+    config,
+    resetToken,
+    clearResetToken: () => setResetToken(null),
+    register: ({ name, email, password }) => run(() => api.register({ name, email, password })),
+    login: ({ email, password }) => run(() => api.login({ email, password })),
+    /** [idToken] is the credential Google's button returned. */
+    loginWithGoogleCredential: (idToken) => run(() => api.googleLogin(idToken)),
+    forgotPassword: (email) => api.forgotPassword(email),
+    resetPassword: ({ token: t, newPassword }) => run(() => api.resetPassword({ token: t, newPassword })),
     logout,
     getToken: async () => token,
-    isAuth0Configured: true,
-    authConfig: {
-      domain: import.meta.env.VITE_AUTH0_DOMAIN || 'dev-tpvqv1smr5acmli1.us.auth0.com',
-      clientId: import.meta.env.VITE_AUTH0_CLIENT_ID || 'rxa0dhIV3PrURcrDhQHamDBAe9qoTzF4',
-      isConfigured: true,
-    },
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

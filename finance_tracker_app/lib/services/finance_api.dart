@@ -30,6 +30,15 @@ abstract class FinanceApi {
   Future<AuthResult> signIn(String email, String password);
   Future<AuthResult> register(String name, String email, String password);
 
+  /// Which sign-in options the server offers. Falls back to "email and password only" if it cannot be asked.
+  Future<AuthConfig> authConfig();
+
+  /// Exchange the ID token Google gave the app for a session.
+  Future<AuthResult> signInWithGoogle(String idToken);
+
+  /// Email a password-reset link. The server answers the same whether or not the address has an account.
+  Future<String> forgotPassword(String email);
+
   /// Every KPI on Home, computed by the server (the website shows the same numbers).
   Future<DashboardData> dashboard();
 
@@ -50,6 +59,13 @@ abstract class FinanceApi {
   /// Removes the user's SMS-imported rows; returns how many were removed.
   Future<int> clearSmsImports();
   Future<void> addManual(ManualTxn txn);
+
+  /// Say whether a payment was made on a credit card (when the app could not tell by itself).
+  Future<void> setTransactionCard(int id, bool isCard);
+
+  /// Whether credit-card spending counts when the card's bill is paid (true) or when the card is used (false).
+  Future<bool> cardsAtPayment();
+  Future<bool> setCardsAtPayment(bool atPayment);
 
   Future<BillsPage> bills();
   Future<void> payBill(int id);
@@ -152,7 +168,31 @@ class HttpFinanceApi implements FinanceApi {
     if (json is! Map || json['token'] is! String || json['user'] is! Map) {
       throw const ApiException(ApiErrorKind.server, 'Unexpected response from the server.');
     }
-    return AuthResult(json['token'] as String, SessionUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)));
+    return AuthResult(
+      json['token'] as String,
+      SessionUser.fromJson(Map<String, dynamic>.from(json['user'] as Map)),
+      passwordRemoved: json['password_removed'] == true,
+    );
+  }
+
+  @override
+  Future<AuthConfig> authConfig() async {
+    try {
+      final json = await _send('GET', '/auth/config', authenticated: false);
+      return json is Map ? AuthConfig.fromJson(Map<String, dynamic>.from(json)) : const AuthConfig();
+    } catch (_) {
+      return const AuthConfig(); // cannot ask (offline): email and password still work
+    }
+  }
+
+  @override
+  Future<AuthResult> signInWithGoogle(String idToken) async =>
+      _auth(await _send('POST', '/auth/google', body: {'id_token': idToken}, authenticated: false));
+
+  @override
+  Future<String> forgotPassword(String email) async {
+    final json = await _send('POST', '/auth/forgot-password', body: {'email': email.trim().toLowerCase()}, authenticated: false);
+    return json is Map && json['message'] is String ? json['message'] as String : 'If an account exists for that email, a reset link is on its way.';
   }
 
   @override
@@ -211,6 +251,18 @@ class HttpFinanceApi implements FinanceApi {
   Future<void> addManual(ManualTxn txn) async {
     await _send('POST', '/transactions/manual', body: txn.toJson());
   }
+
+  @override
+  Future<void> setTransactionCard(int id, bool isCard) async {
+    await _send('PUT', '/transactions/$id/card', body: {'is_card': isCard});
+  }
+
+  @override
+  Future<bool> cardsAtPayment() async => _map(await _send('GET', '/settings'))['count_cards_at_payment'] == true;
+
+  @override
+  Future<bool> setCardsAtPayment(bool atPayment) async =>
+      _map(await _send('PUT', '/settings', body: {'count_cards_at_payment': atPayment}))['count_cards_at_payment'] == true;
 
   @override
   Future<BillsPage> bills() async => BillsPage.fromJson(_map(await _send('GET', '/bills')));

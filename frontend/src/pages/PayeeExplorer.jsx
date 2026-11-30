@@ -4,6 +4,7 @@ import PeriodSummary from '../components/PeriodSummary';
 import SourceBadge from '../components/SourceBadge';
 import EmptyState from '../components/EmptyState';
 import { api } from '../api';
+import { useRefreshOn } from '../hooks/useRefreshOn';
 import { createLatestGate } from '../utils/latestRequest';
 import { describePeriod, periodToParams, rangeProblem } from '../utils/payeePeriod';
 
@@ -24,7 +25,7 @@ function monthOptions(count = 24) {
  * Search a payee by name, pick it from the dropdown, and see every transaction with them,
  * with total credit, total debit and net, for all time, one month or a custom duration.
  */
-export default function PayeeExplorer({ initialPayee, onShowToast }) {
+export default function PayeeExplorer({ initialPayee, onShowToast, refreshKey }) {
   const [text, setText] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [suggestionsTotal, setSuggestionsTotal] = useState(0);
@@ -87,10 +88,10 @@ export default function PayeeExplorer({ initialPayee, onShowToast }) {
   // ---- transactions for the chosen payee + period ------------------------------------------------
   const params = (extra = {}) => ({ payee, ...periodToParams(period), ...extra });
 
-  const load = async () => {
+  const load = async (silent = false) => {
     if (!payee || problem) return;
     const id = listGate.current.begin();
-    setLoading(true);
+    if (silent !== true) setLoading(true);
     setError(null);
     try {
       const data = await api.getTransactions(params({ limit: PAGE }));
@@ -109,6 +110,8 @@ export default function PayeeExplorer({ initialPayee, onShowToast }) {
   useEffect(() => {
     load();
   }, [payee, period.mode, period.month, period.from, period.to]);
+  // New payments from the phone change the totals for the payee being viewed
+  useRefreshOn(refreshKey, () => load(true));
 
   const loadMore = async () => {
     if (loadingMore || items.length >= total) return;

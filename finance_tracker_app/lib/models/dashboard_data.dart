@@ -239,6 +239,8 @@ class ExcludedMoney {
     required this.transfersCount,
     required this.cardPayments,
     required this.cardPaymentsCount,
+    this.cardPurchases = 0,
+    this.cardPurchasesCount = 0,
   });
 
   final double total;
@@ -246,6 +248,10 @@ class ExcludedMoney {
   final int transfersCount;
   final double cardPayments;
   final int cardPaymentsCount;
+
+  /// Purchases made on a credit card, left out when the user counts cards at bill payment.
+  final double cardPurchases;
+  final int cardPurchasesCount;
 }
 
 class UnavailableKpi {
@@ -275,8 +281,12 @@ class DashboardData {
     required this.excluded,
     required this.hasTransactions,
     required this.unavailable,
+    this.cardsAtPayment = false,
     this.raw = const {},
   });
+
+  /// The user counts credit cards when the bill is paid, not when the card is used.
+  final bool cardsAtPayment;
 
   /// The server's answer as received, kept so a copy can be saved and shown again before the next refresh.
   final Map<String, dynamic> raw;
@@ -340,7 +350,10 @@ class DashboardData {
         transfersCount: _i(excluded['transfers_count']),
         cardPayments: _d(excluded['card_payments']),
         cardPaymentsCount: _i(excluded['card_payments_count']),
+        cardPurchases: _d(excluded['card_purchases']),
+        cardPurchasesCount: _i(excluded['card_purchases_count']),
       ),
+      cardsAtPayment: j['cards_counted'] == 'at_payment',
       hasTransactions: data['has_transactions'] == true,
       unavailable: _list(j['unavailable'])
           .map((u) => UnavailableKpi(key: _s(u['key']), title: _s(u['title']), reason: _s(u['reason'])))

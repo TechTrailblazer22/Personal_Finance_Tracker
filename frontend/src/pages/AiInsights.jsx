@@ -1,14 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, AlertTriangle, CheckCircle2, RefreshCw, TrendingUp } from 'lucide-react';
 import { api } from '../api';
+import { useRefreshOn } from '../hooks/useRefreshOn';
 
-export default function AiInsights({ onShowToast }) {
+export default function AiInsights({ onShowToast, refreshKey }) {
   const [data, setData] = useState({ anomalies: [], narrative: '' });
   const [loading, setLoading] = useState(true);
 
-  const loadInsights = async () => {
+  const loadInsights = async (silent = false) => {
     try {
-      setLoading(true);
+      if (silent !== true) setLoading(true);
       const res = await api.getInsights();
       setData(res);
     } catch (err) {
@@ -21,6 +22,7 @@ export default function AiInsights({ onShowToast }) {
   useEffect(() => {
     loadInsights();
   }, []);
+  useRefreshOn(refreshKey, () => loadInsights(true));
 
   return (
     <div className="page-container">

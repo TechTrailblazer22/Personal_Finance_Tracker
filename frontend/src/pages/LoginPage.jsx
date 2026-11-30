@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Lock,
@@ -9,26 +9,45 @@ import {
   Sparkles,
   AlertCircle,
   ArrowRight,
+  ArrowLeft,
   LogIn,
   UserPlus,
-  Zap,
   Fingerprint,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../auth/AuthProvider';
+import { renderGoogleButton } from '../auth/googleIdentity';
 
 export default function LoginPage() {
-  const { register, login, loginWithGoogle, signUpWithGoogle, loginWithDemo, error: contextError, setError: setContextError } = useAuth();
+  const {
+    register,
+    login,
+    loginWithGoogleCredential,
+    forgotPassword,
+    resetPassword,
+    config,
+    resetToken,
+    clearResetToken,
+    error: contextError,
+    setError: setContextError,
+  } = useAuth();
 
-  const [mode, setMode] = useState('login'); // 'login' | 'signup'
+  // 'login' | 'signup' | 'forgot' | 'reset'
+  const [mode, setMode] = useState(resetToken ? 'reset' : 'login');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const googleSlot = useRef(null);
+  const minLength = config.minPasswordLength || 8;
+  const showGoogle = config.googleEnabled && (mode === 'login' || mode === 'signup');
 
   const clearAllErrors = () => {
     setErrorMessage(null);
+    setNotice(null);
     if (setContextError) setContextError(null);
   };
 
@@ -37,20 +56,68 @@ export default function LoginPage() {
   const handleTabSwitch = (newMode) => {
     setMode(newMode);
     clearAllErrors();
+    setPassword('');
   };
 
-  const handleGoogleAuth = async () => {
+  // Google's own button, redrawn when the wording (sign in / sign up) changes
+  useEffect(() => {
+    if (!showGoogle || !googleSlot.current) return undefined;
+    let alive = true;
+    renderGoogleButton(googleSlot.current, {
+      clientId: config.googleClientId,
+      text: mode === 'signup' ? 'signup_with' : 'signin_with',
+      onCredential: async (credential) => {
+        clearAllErrors();
+        setIsSubmitting(true);
+        try {
+          await loginWithGoogleCredential(credential);
+        } catch (err) {
+          if (alive) setErrorMessage(err.message || 'Google sign-in failed. Please try again.');
+        } finally {
+          if (alive) setIsSubmitting(false);
+        }
+      },
+    }).catch((err) => alive && setErrorMessage(err.message));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showGoogle, mode, config.googleClientId]);
+
+  const handleForgot = async (e) => {
+    e.preventDefault();
     clearAllErrors();
+    const cleanEmail = email.trim();
+    if (!cleanEmail) {
+      setErrorMessage('Please enter your email address.');
+      return;
+    }
     try {
       setIsSubmitting(true);
-      if (mode === 'signup') {
-        await signUpWithGoogle();
-      } else {
-        await loginWithGoogle();
-      }
+      const res = await forgotPassword(cleanEmail);
+      setNotice(res?.message || 'If an account exists for that email, we have sent a link to reset the password.');
+      // Development servers with no email set up hand the link back so the flow can still be tried
+      if (res?.dev_reset_link) setNotice(`${res.message} (Development: ${res.dev_reset_link})`);
     } catch (err) {
-      console.warn('Google auth error:', err.message);
-      setErrorMessage(err.message || 'Google authentication failed.');
+      setErrorMessage(err.message || 'Could not send the reset email. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleReset = async (e) => {
+    e.preventDefault();
+    clearAllErrors();
+    if (password.length < minLength) {
+      setErrorMessage(`Password must be at least ${minLength} characters long.`);
+      return;
+    }
+    try {
+      setIsSubmitting(true);
+      await resetPassword({ token: resetToken, newPassword: password });
+      clearResetToken(); // signed in: the app takes over
+    } catch (err) {
+      setErrorMessage(err.message || 'Could not change the password. Please ask for a new link.');
     } finally {
       setIsSubmitting(false);
     }
@@ -77,8 +144,8 @@ export default function LoginPage() {
         setErrorMessage('Please enter your name.');
         return;
       }
-      if (password.length < 6) {
-        setErrorMessage('Password must be at least 6 characters long.');
+      if (password.length < minLength) {
+        setErrorMessage(`Password must be at least ${minLength} characters long.`);
         return;
       }
     }
@@ -107,8 +174,6 @@ export default function LoginPage() {
 
   const isAlreadyRegisteredError =
     activeError && activeError.toLowerCase().includes('already have an account');
-  const isNoAccountError =
-    activeError && activeError.toLowerCase().includes('no account found');
 
   return (
     <div className="login-screen-wrapper">
@@ -122,7 +187,7 @@ export default function LoginPage() {
         <div className="login-badge-container">
           <div className="security-status-badge">
             <span className="badge-pulse-dot"></span>
-            <span>Enterprise Security & Multi-Tenant Ledger</span>
+            <span>Private, secure personal finance</span>
           </div>
         </div>
 
@@ -133,13 +198,15 @@ export default function LoginPage() {
           </div>
           <h1 className="login-title">Nexus Finance</h1>
           <p className="login-subtitle">
-            {mode === 'login'
-              ? 'Welcome back. Access your private personal finance ledger.'
-              : 'Create your private account to start tracking transactions.'}
+            {mode === 'login' && 'Welcome back. Access your private personal finance ledger.'}
+            {mode === 'signup' && 'Create your private account to start tracking transactions.'}
+            {mode === 'forgot' && 'Enter your email and we will send you a link to choose a new password.'}
+            {mode === 'reset' && 'Choose a new password for your account.'}
           </p>
         </div>
 
         {/* Log In / Sign Up Mode Switcher Tabs */}
+        {(mode === 'login' || mode === 'signup') && (
         <div className="auth-tab-container" role="tablist">
           <button
             type="button"
@@ -162,42 +229,19 @@ export default function LoginPage() {
             <span>Sign Up</span>
           </button>
         </div>
+        )}
 
-        {/* Prominent Google Authentication Action */}
-        <div className="login-actions">
-          <button
-            type="button"
-            className="social-btn google-btn"
-            onClick={handleGoogleAuth}
-            disabled={isSubmitting}
-            title={mode === 'signup' ? 'Sign up with Google' : 'Continue with Google'}
-          >
-            <svg className="social-svg-icon" viewBox="0 0 24 24" width="20" height="20">
-              <path
-                fill="#4285F4"
-                d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-              />
-            </svg>
-            <span>{mode === 'signup' ? 'Sign up with Google' : 'Continue with Google'}</span>
-          </button>
-        </div>
-
-        {/* Divider */}
-        <div className="auth-divider">
-          <span>or continue with email</span>
-        </div>
+        {/* Sign in / up with Google: shown only when the server is set up for it */}
+        {showGoogle && (
+          <>
+            <div className="login-actions" style={{ display: 'flex', justifyContent: 'center', opacity: isSubmitting ? 0.6 : 1 }}>
+              <div ref={googleSlot} aria-label={mode === 'signup' ? 'Sign up with Google' : 'Sign in with Google'} />
+            </div>
+            <div className="auth-divider">
+              <span>or continue with email</span>
+            </div>
+          </>
+        )}
 
         {/* Error Alert Banner with Direct Action */}
         {activeError && (
@@ -233,21 +277,74 @@ export default function LoginPage() {
               </button>
             )}
 
-            {/* Smart shortcut if user tries to log into non-existent account */}
-            {isNoAccountError && (
-              <button
-                type="button"
-                className="auth-alert-action-btn"
-                onClick={() => handleTabSwitch('signup')}
-              >
-                <UserPlus size={13} />
-                <span>Create account with this email</span>
-              </button>
-            )}
           </div>
         )}
 
+        {notice && (
+          <div className="auth-notice" role="status" style={{ background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.4)', borderRadius: 12, padding: '12px 14px', color: '#6ee7b7', fontSize: '0.84rem', marginBottom: 20, display: 'flex', gap: 8, lineHeight: 1.45 }}>
+            <CheckCircle2 size={16} style={{ marginTop: 2, flexShrink: 0 }} />
+            <div style={{ wordBreak: 'break-word' }}>{notice}</div>
+          </div>
+        )}
+
+        {mode === 'forgot' && (
+          <form onSubmit={handleForgot} className="email-auth-form">
+            <div className="auth-input-wrapper">
+              <Mail size={16} className="auth-input-icon" />
+              <input
+                type="email"
+                className="auth-input"
+                placeholder="The email you signed up with"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                disabled={isSubmitting}
+                autoComplete="email"
+                autoFocus
+                required
+              />
+            </div>
+            <button type="submit" className="email-submit-btn" disabled={isSubmitting}>
+              <span>{isSubmitting ? 'Sending…' : 'Send reset link'}</span>
+              {!isSubmitting && <ArrowRight size={15} />}
+            </button>
+            <button type="button" className="auth-switch-btn" style={{ marginTop: 14 }} onClick={() => handleTabSwitch('login')}>
+              <ArrowLeft size={13} style={{ verticalAlign: '-2px' }} /> Back to sign in
+            </button>
+          </form>
+        )}
+
+        {mode === 'reset' && (
+          <form onSubmit={handleReset} className="email-auth-form">
+            <div className="auth-input-wrapper">
+              <Lock size={16} className="auth-input-icon" />
+              <input
+                type={showPassword ? 'text' : 'password'}
+                className="auth-input"
+                style={{ paddingRight: '42px' }}
+                placeholder={`New password (minimum ${minLength} characters)`}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={isSubmitting}
+                autoComplete="new-password"
+                autoFocus
+                required
+              />
+              <button type="button" className="auth-input-toggle" onClick={() => setShowPassword((p) => !p)} tabIndex={-1} title={showPassword ? 'Hide password' : 'Show password'}>
+                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            </div>
+            <button type="submit" className="email-submit-btn" disabled={isSubmitting}>
+              <span>{isSubmitting ? 'Saving…' : 'Change password and sign in'}</span>
+              {!isSubmitting && <ArrowRight size={15} />}
+            </button>
+            <button type="button" className="auth-switch-btn" style={{ marginTop: 14 }} onClick={() => { clearResetToken(); handleTabSwitch('forgot'); }}>
+              Ask for a new link
+            </button>
+          </form>
+        )}
+
         {/* Authentication Form */}
+        {(mode === 'login' || mode === 'signup') && (
         <form onSubmit={handleSubmit} className="email-auth-form">
           {/* Full Name input (Only shown during Sign Up) */}
           {mode === 'signup' && (
@@ -293,7 +390,8 @@ export default function LoginPage() {
               type={showPassword ? 'text' : 'password'}
               className="auth-input"
               style={{ paddingRight: '42px' }}
-              placeholder={mode === 'signup' ? 'Password (minimum 6 characters)' : 'Password'}
+              placeholder={mode === 'signup' ? `Password (minimum ${minLength} characters)` : 'Password'}
+              autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
               value={password}
               onChange={(e) => {
                 setPassword(e.target.value);
@@ -348,9 +446,16 @@ export default function LoginPage() {
               </>
             )}
           </button>
+          {mode === 'login' && config.passwordResetAvailable !== false && (
+            <button type="button" className="auth-switch-btn" style={{ marginTop: 12, alignSelf: 'center' }} onClick={() => handleTabSwitch('forgot')}>
+              Forgot password?
+            </button>
+          )}
         </form>
+        )}
 
         {/* Switcher Prompt */}
+        {(mode === 'login' || mode === 'signup') && (
         <div className="auth-switch-prompt">
           {mode === 'login' ? (
             <span>
@@ -376,38 +481,21 @@ export default function LoginPage() {
             </span>
           )}
         </div>
-
-        {/* One-click Demo Sandbox Option */}
-        <div className="auth-divider">
-          <span>or evaluate quickly</span>
-        </div>
-
-        <div className="login-actions" style={{ marginBottom: '16px' }}>
-          <button
-            type="button"
-            className="social-btn"
-            onClick={() => loginWithDemo('google')}
-            disabled={isSubmitting}
-            style={{ fontSize: '0.84rem', padding: '10px 16px', background: 'rgba(30, 41, 59, 0.45)' }}
-          >
-            <Zap size={15} style={{ color: '#f59e0b' }} />
-            <span>Explore Demo Sandbox (Alex Morgan)</span>
-          </button>
-        </div>
+        )}
 
         {/* Security Specs List */}
         <div className="login-security-features">
           <div className="security-feat-item">
             <Fingerprint size={15} className="feat-icon" />
-            <span>PBKDF2-HMAC-SHA256 Password Cryptography</span>
+            <span>Passwords are salted and hashed, never stored</span>
           </div>
           <div className="security-feat-item">
             <Lock size={15} className="feat-icon" />
-            <span>Isolated Multi-Tenant Transaction Vault</span>
+            <span>Each account sees only its own transactions</span>
           </div>
           <div className="security-feat-item">
             <ShieldCheck size={15} className="feat-icon" />
-            <span>Signed HS256 JWT Session Tokens</span>
+            <span>Sessions end when the password is changed</span>
           </div>
         </div>
       </div>

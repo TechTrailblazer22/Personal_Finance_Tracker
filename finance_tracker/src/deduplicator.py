@@ -307,6 +307,10 @@ def merge_transaction(
     if incoming.account_last4 and not existing.account_last4:
         existing.account_last4 = incoming.account_last4
 
+    # A card flag from either source stands (one alert may say "credit card", the other only "card")
+    if getattr(incoming, "is_card", False):
+        existing.is_card = True
+
     # 5. Merge Source IDs
     if incoming.source_email_id and (not existing.source_email_id or existing.source_email_id.startswith("notif_")):
         existing.source_email_id = incoming.source_email_id
@@ -381,6 +385,7 @@ def deduplicate_and_save(
         upi_ref=upi_ref,
         confidence=record.confidence,
         dedup_hash=record.dedup_key,
+        is_card=bool(getattr(record, "is_card", False)),
     )
     session.add(new_txn)
     logger.info(

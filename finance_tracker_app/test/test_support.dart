@@ -9,6 +9,7 @@ import 'package:finance_tracker_app/services/auth_session.dart';
 import 'package:finance_tracker_app/services/database_helper.dart';
 import 'package:finance_tracker_app/models/sms_time_window.dart';
 import 'package:finance_tracker_app/services/finance_api.dart';
+import 'package:finance_tracker_app/services/google_sign_in_gateway.dart';
 import 'package:finance_tracker_app/services/sms_reader.dart';
 import 'package:finance_tracker_app/services/storage_service.dart';
 import 'package:finance_tracker_app/services/transaction_sync.dart';
@@ -104,6 +105,32 @@ class FakeFinanceApi implements FinanceApi {
   Future<AuthResult> signIn(String email, String password) => _run('signIn', () {
         lastEmail = email;
         return AuthResult('jwt-$email', SessionUser(sub: 'local|$email', email: email, name: 'Client'));
+      });
+
+  /// What the server offers at sign-in; Google is off unless a test turns it on.
+  AuthConfig config = const AuthConfig();
+
+  @override
+  Future<AuthConfig> authConfig() async => config; // not a counted call: it happens on every sign-in screen
+
+  bool passwordRemovedOnGoogleSignIn = false;
+  final List<String> googleTokens = [];
+  final List<String> resetRequests = [];
+
+  @override
+  Future<AuthResult> signInWithGoogle(String idToken) => _run('signInWithGoogle', () {
+        googleTokens.add(idToken);
+        return AuthResult(
+          'jwt-google',
+          const SessionUser(sub: 'google|1', email: 'gina@gmail.com', name: 'Gina'),
+          passwordRemoved: passwordRemovedOnGoogleSignIn,
+        );
+      });
+
+  @override
+  Future<String> forgotPassword(String email) => _run('forgotPassword', () {
+        resetRequests.add(email);
+        return 'If an account exists for that email, we have sent a link.';
       });
 
   @override
@@ -213,6 +240,21 @@ class FakeFinanceApi implements FinanceApi {
   Future<void> addManual(ManualTxn m) => _run('addManual', () {
         txns.add(txn(1000 + txns.length, m.merchant, m.amount, type: m.type, date: m.date, time: null, category: m.category));
       });
+
+  /// The user's "count credit cards when the bill is paid" choice, as the server would keep it.
+  bool cardsCountedAtPayment = false;
+
+  @override
+  Future<void> setTransactionCard(int id, bool isCard) => _run('setTransactionCard', () {
+        final i = txns.indexWhere((t) => t.id == id);
+        if (i >= 0) txns[i] = txns[i].withCard(isCard);
+      });
+
+  @override
+  Future<bool> cardsAtPayment() => _run('cardsAtPayment', () => cardsCountedAtPayment);
+
+  @override
+  Future<bool> setCardsAtPayment(bool atPayment) => _run('setCardsAtPayment', () => cardsCountedAtPayment = atPayment);
 
   @override
   Future<BillsPage> bills() => _run('bills', () {
@@ -359,6 +401,7 @@ AppServices buildServices({
   SmsReader? smsReader,
   FakeUploads? uploads,
   TransactionSyncService Function(AppServices services)? syncFactory,
+  GoogleSignInGateway? googleSignIn,
 }) {
   final storage = StorageService();
   final fake = api ?? FakeFinanceApi();
@@ -375,6 +418,7 @@ AppServices buildServices({
     captureLog: captureLog ?? FakeCaptureLog(),
     smsReader: smsReader ?? FakeSmsReader(),
     syncFactory: syncFactory,
+    googleSignIn: googleSignIn ?? FakeGoogleSignIn(),
     openUrl: (url) async {
       opened?.add(url);
       return true;
@@ -533,3 +577,21 @@ DashboardData emptyDashboard() => sampleDashboard(override: {
       'recent': [],
       'data': {'has_transactions': false, 'months_with_data': 0, 'has_month_data': false},
     });
+
+
+/// Stands in for Google's account chooser.
+class FakeGoogleSignIn implements GoogleSignInGateway {
+  FakeGoogleSignIn({this.token = 'google-id-token'});
+
+  String? token; // null = the person closed the chooser
+  Object? failWith;
+  final List<String> askedFor = [];
+
+  @override
+  Future<String?> idToken({required String serverClientId}) async {
+    askedFor.add(serverClientId);
+    final problem = failWith;
+    if (problem != null) throw problem;
+    return token;
+  }
+}

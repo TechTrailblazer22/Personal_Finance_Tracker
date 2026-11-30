@@ -555,6 +555,11 @@ html, body {
   color: #a5b4fc;
 }
 
+.badge-card {
+  background: rgba(14, 165, 233, 0.15);
+  color: #7dd3fc;
+}
+
 /* Channel Split Quick Bar */
 .channel-bar-summary {
   display: flex;

@@ -129,7 +129,7 @@ python -m src.gmail_client --reset-state --max-results 10
 - **Strict Read-Only Scope**: The app uses `https://www.googleapis.com/auth/gmail.readonly`. It cannot send, delete, or modify emails.
 - **Whitelist Query Filtering**: The client only queries senders listed in `config/senders.yaml`. It never reads personal, work, or unrelated emails.
 - **Local Storage**: Everything is processed locally on your machine.
-- **LLM Privacy**: The Ollama fallback only receives the sanitized text body. No sender addresses or credentials are sent.
+- **LLM Privacy**: The fallback only receives the cleaned subject and body. When the model runs off your machine (Groq, a hosted Ollama) that text is masked first: email addresses, phone numbers, URLs, account digits and long ids are replaced by placeholders. A local Ollama receives it unmasked. No sender addresses or credentials are ever sent. The AI Assistant sends only your question, never your data.
 
 ---
 
@@ -144,7 +144,7 @@ Phase 2 introduces a pluggable parser architecture that converts raw emails into
    - `CreditCardSpendParser`: Detects real-time card swipes and online spends.
    - `UPIAlertParser`: Detects Google Pay, PhonePe, Paytm, CRED transfers, payees, and UTRs.
    - `GenericBankParser`: Detects bank debits and credits across HDFC, SBI, ICICI, Axis, Kotak, etc.
-2. **Ollama Fallback (`src/llm_fallback.py`)**: For emails not matching any template, sends only cleaned text to a local Ollama model (e.g. `llama3.1`, `qwen2.5`) with strict Pydantic JSON validation and tags records with `confidence="low"`.
+2. **LLM Fallback (`src/llm_fallback.py`)**: For emails and notifications not matching any template, sends only cleaned (and, off-machine, masked) text to Groq when `GROQ_API_KEY` is set, otherwise to Ollama (e.g. `llama3.1`, `qwen2.5`). The answer is validated: the amount must appear in the text, type and category must be known values, the date must be real. Records are tagged `confidence="low"` with the provider and model that produced them. A Groq rate limit rests Groq for every feature for a short while instead of each call waiting out its own timeout.
 3. **Rule-Based Categorizer (`src/categorizer.py`)**: Maps merchants and keywords to 10 standard categories (`Food`, `Groceries`, `Travel`, `Shopping`, `Bills`, `Rent`, `Entertainment`, `Investments`, `Subscriptions`, `Other`) with manual merchant override support in `config/categories.yaml`.
 4. **Deduplication Engine**: Uses SHA-256 fingerprinting of `source_email_id + amount + date + merchant` to prevent duplicate transaction entries.
 
@@ -248,7 +248,7 @@ Phase 4 computes high-level financial intelligence, monitors spending patterns a
    - Tracks SIP counts, amounts invested, missed/failed SIP alerts, and upcoming fixed deposit maturities.
 5. **Plain-Language Weekly Narrative Summary**:
    - Produces a concise 3-4 sentence financial brief synthesizing total outflow, top spend category, and upcoming bills.
-   - Uses local Ollama LLM if available; otherwise falls back gracefully to template synthesis.
+   - Uses the configured LLM (Groq or Ollama) if available, remembering the text for a few hours while the weekly totals stay the same; otherwise falls back gracefully to template synthesis.
 
 ---
 
@@ -311,7 +311,7 @@ Phase 5 delivers a modern, responsive web dashboard built with **Streamlit** and
    - Visual anomaly cards for categories exceeding 3-month rolling average by **> +30%**.
    - Full historical comparison table.
 7. **💬 Ask AI Financial Assistant**:
-   - Natural language query interface powered by SQLite and local Ollama.
+   - Natural language query interface powered by SQLite and the configured LLM (Groq or Ollama). The model writes the query (it knows today's date, the transaction types and categories, and gets one chance to correct a failing query); the answer is composed locally from the result rows.
    - Validated **read-only SELECT queries** executed securely against local data.
 8. **⚡ Sync Gmail Now Button (Sidebar)**:
    - One-click trigger running the Gmail fetch and parse pipeline with real-time UI refresh.

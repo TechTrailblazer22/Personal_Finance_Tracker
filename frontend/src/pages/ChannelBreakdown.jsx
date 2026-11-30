@@ -1,20 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Layers,
   Smartphone,
   Mail,
+  MessageSquareText,
   Zap,
-  Calendar,
-  Filter,
-  TrendingUp,
   BarChart3,
-  CheckCircle2,
   RefreshCw
 } from 'lucide-react';
 import SourceBadge from '../components/SourceBadge';
-import EmptyState from '../components/EmptyState';
 import { SkeletonCard, SkeletonTable } from '../components/Skeleton';
 import { api } from '../api';
+import { matchesChannelTab } from '../utils/channels';
 
 export default function ChannelBreakdown({ onShowToast, refreshKey }) {
   const [channelData, setChannelData] = useState(null);
@@ -24,11 +20,11 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
   // View state
   const [timeframe, setTimeframe] = useState('monthly'); // 'monthly' | 'weekly'
   const [selectedPeriod, setSelectedPeriod] = useState('all'); // 'all' or period string
-  const [activeChannelTab, setActiveChannelTab] = useState('all'); // 'all' | 'email' | 'notification' | 'unified'
+  const [activeChannelTab, setActiveChannelTab] = useState('all'); // 'all' | 'email' | 'sms' | 'notification' | 'unified'
 
   const loadData = async (silent = false) => {
     try {
-      if (!silent) setLoading(true);
+      if (silent !== true) setLoading(true);
       const [analytics, txns] = await Promise.all([
         api.getChannelAnalytics(),
         api.getTransactions({ limit: 500 }),
@@ -36,18 +32,14 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
       setChannelData(analytics);
       setAllTransactions(txns.items || []);
     } catch (err) {
-      if (!silent) onShowToast?.(`Error fetching channel analytics: ${err.message}`, 'error');
+      if (silent !== true) onShowToast?.(`Error fetching channel analytics: ${err.message}`, 'error');
     } finally {
-      if (!silent) setLoading(false);
+      if (silent !== true) setLoading(false);
     }
   };
 
   useEffect(() => {
-    loadData();
-    const interval = setInterval(() => {
-      loadData(true);
-    }, 6000);
-    return () => clearInterval(interval);
+    loadData(refreshKey > 0 && channelData !== null); // a change on the server reloads quietly
   }, [refreshKey]);
 
   if (loading) {
@@ -75,32 +67,45 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
   let periodEmailSpend = 0;
   let periodNotifSpend = 0;
   let periodUnifiedSpend = 0;
+  let periodSmsSpend = 0;
   let periodEmailCount = 0;
   let periodNotifCount = 0;
   let periodUnifiedCount = 0;
+  let periodSmsCount = 0;
 
   if (selectedPeriod === 'all') {
     periodEmailSpend = summary.email_spend || 0;
     periodNotifSpend = summary.notif_spend || 0;
     periodUnifiedSpend = summary.unified_spend || 0;
+    periodSmsSpend = summary.sms_spend || 0;
     periodEmailCount = summary.email_count || 0;
     periodNotifCount = summary.notif_count || 0;
     periodUnifiedCount = summary.unified_count || 0;
+    periodSmsCount = summary.sms_count || 0;
   } else {
     const matched = currentRecords.find(r => r.period === selectedPeriod);
     if (matched) {
       periodEmailSpend = matched.email_spend || 0;
       periodNotifSpend = matched.notif_spend || 0;
       periodUnifiedSpend = matched.unified_spend || 0;
+      periodSmsSpend = matched.sms_spend || 0;
       periodEmailCount = matched.email_count || 0;
       periodNotifCount = matched.notif_count || 0;
       periodUnifiedCount = matched.unified_count || 0;
+      periodSmsCount = matched.sms_count || 0;
     }
   }
 
-  const totalPeriodSpend = periodEmailSpend + periodNotifSpend;
-  const notifShare = totalPeriodSpend > 0 ? ((periodNotifSpend / totalPeriodSpend) * 100).toFixed(0) : 0;
-  const emailShare = totalPeriodSpend > 0 ? (100 - notifShare) : 0;
+  const totalPeriodSpend = periodEmailSpend + periodNotifSpend + periodSmsSpend;
+  const share = (spend) => (totalPeriodSpend > 0 ? Math.round((spend / totalPeriodSpend) * 100) : 0);
+  const emailShare = share(periodEmailSpend);
+  const notifShare = share(periodNotifSpend);
+  const smsShare = share(periodSmsSpend);
+  const primaryChannel = [
+    ['✉️ Gmail Sync', periodEmailSpend],
+    ['📱 Mobile Push', periodNotifSpend],
+    ['💬 SMS', periodSmsSpend],
+  ].reduce((best, next) => (next[1] > best[1] ? next : best))[0];
 
   // Filter individual transactions list based on timeframe, selectedPeriod, and activeChannelTab
   const filteredTransactions = allTransactions.filter(t => {
@@ -110,18 +115,8 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
       if (pKey !== selectedPeriod) return false;
     }
 
-    // 2. Channel match
-    const sLow = String(t.sources || '').toLowerCase();
-    if (activeChannelTab === 'email') {
-      return sLow.includes('email') && !sLow.includes('notification');
-    }
-    if (activeChannelTab === 'notification') {
-      return sLow.includes('notification') && !sLow.includes('email');
-    }
-    if (activeChannelTab === 'unified') {
-      return sLow.includes('both') || (sLow.includes('email') && sLow.includes('notification'));
-    }
-    return true;
+    // 2. Channel match (the server's own rules, so every row sits under the card that counted it)
+    return matchesChannelTab(activeChannelTab, t.sources);
   });
 
   return (
@@ -170,7 +165,7 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
               })}
             </select>
 
-            <button className="btn btn-secondary btn-icon" onClick={loadData} title="Refresh">
+            <button className="btn btn-secondary btn-icon" onClick={() => loadData()} title="Refresh">
               <RefreshCw size={15} />
             </button>
           </div>
@@ -211,6 +206,22 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
           </div>
         </div>
 
+        {/* SMS Import Card */}
+        <div className="metric-card" style={{ borderColor: 'rgba(34, 197, 94, 0.3)' }}>
+          <div className="metric-top">
+            <span className="metric-label" style={{ color: '#86efac' }}>💬 SMS Import</span>
+            <div className="metric-icon-box" style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#4ade80' }}>
+              <MessageSquareText size={18} />
+            </div>
+          </div>
+          <div className="metric-val" style={{ color: '#4ade80' }}>
+            ₹{periodSmsSpend.toLocaleString('en-IN', { minimumFractionDigits: 2 })}
+          </div>
+          <div className="metric-subtitle">
+            <span>{periodSmsCount} transactions • {smsShare}% volume</span>
+          </div>
+        </div>
+
         {/* Unified Deduplicated Card */}
         <div className="metric-card" style={{ borderColor: 'rgba(16, 185, 129, 0.3)' }}>
           <div className="metric-top">
@@ -236,7 +247,7 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
             </div>
           </div>
           <div className="metric-val" style={{ fontSize: '1.25rem', color: '#fbbf24' }}>
-            {periodNotifSpend >= periodEmailSpend ? '📱 Mobile Push' : '✉️ Gmail Sync'}
+            {primaryChannel}
           </div>
           <div className="metric-subtitle">
             <span>Highest ingested volume this period</span>
@@ -250,7 +261,7 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
           <div>
             <span className="panel-title">📊 Channel Comparison ({timeframe === 'monthly' ? 'Monthly' : 'Weekly'})</span>
             <p style={{ fontSize: '0.76rem', color: '#64748b', marginTop: '2px' }}>
-              Side-by-side spend volume captured via Gmail Sync vs Mobile Push Notifications
+              Side-by-side spend volume captured via Gmail Sync, SMS Import and Mobile Push Notifications
             </p>
           </div>
         </div>
@@ -262,9 +273,10 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
         ) : (
           <div style={{ height: '220px', display: 'flex', alignItems: 'flex-end', gap: '20px', padding: '16px 8px 30px 8px', borderBottom: '1px solid rgba(255,255,255,0.08)', position: 'relative' }}>
             {currentRecords.slice(0, 8).map((rec) => {
-              const maxS = Math.max(...currentRecords.map(r => Math.max(r.email_spend || 0, r.notif_spend || 0, 100)), 500);
+              const maxS = Math.max(...currentRecords.map(r => Math.max(r.email_spend || 0, r.notif_spend || 0, r.sms_spend || 0, 100)), 500);
               const emailH = Math.max(6, ((rec.email_spend || 0) / maxS) * 160);
               const notifH = Math.max(6, ((rec.notif_spend || 0) / maxS) * 160);
+              const smsH = Math.max(6, ((rec.sms_spend || 0) / maxS) * 160);
 
               return (
                 <div key={rec.period} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }}>
@@ -293,6 +305,18 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
                       }}
                       title={`Mobile Push: ₹${rec.notif_spend}`}
                     />
+                    {/* SMS bar */}
+                    <div
+                      style={{
+                        width: '36%',
+                        maxWidth: '28px',
+                        height: `${smsH}px`,
+                        background: 'linear-gradient(180deg, #4ade80 0%, rgba(74,222,128,0.4) 100%)',
+                        borderRadius: '4px 4px 0 0',
+                        boxShadow: '0 0 10px rgba(74,222,128,0.25)',
+                      }}
+                      title={`SMS: ₹${rec.sms_spend || 0}`}
+                    />
                   </div>
                   <span style={{ position: 'absolute', bottom: '-24px', fontSize: '0.72rem', color: '#94a3b8', whiteSpace: 'nowrap' }}>
                     {rec.period_label.split(' ')[0]}
@@ -311,6 +335,10 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#a78bfa' }}>
             <span style={{ width: '10px', height: '10px', borderRadius: '3px', background: '#a78bfa' }}></span>
             📱 Mobile Push Notification Spend
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#4ade80' }}>
+            <span style={{ width: '10px', height: '10px', borderRadius: '3px', background: '#4ade80' }}></span>
+            💬 SMS Import Spend
           </div>
         </div>
       </div>
@@ -338,6 +366,12 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
               onClick={() => setActiveChannelTab('email')}
             >
               ✉️ Gmail Only
+            </button>
+            <button
+              className={`tab-btn ${activeChannelTab === 'sms' ? 'active' : ''}`}
+              onClick={() => setActiveChannelTab('sms')}
+            >
+              💬 SMS Only
             </button>
             <button
               className={`tab-btn ${activeChannelTab === 'notification' ? 'active' : ''}`}
