@@ -1,4 +1,5 @@
 import 'period_summary.dart';
+import 'sms_time_window.dart';
 
 /// The signed-in account, as returned by the login / register endpoints.
 class SessionUser {
@@ -54,6 +55,38 @@ class AuthConfig {
         passwordResetAvailable: j['passwordResetAvailable'] != false,
         minPasswordLength: (j['minPasswordLength'] as num?)?.toInt() ?? 8,
       );
+}
+
+/// The website asking this phone to check its messages for a period.
+class PhoneSyncRequest {
+  const PhoneSyncRequest({required this.id, this.start, this.endInclusive});
+
+  final int id;
+
+  /// First day to check, or null for "from the beginning".
+  final DateTime? start;
+
+  /// Last day to check (included), or null for "up to now".
+  final DateTime? endInclusive;
+
+  static DateTime? _day(Object? raw) {
+    final text = raw?.toString() ?? '';
+    return text.length >= 10 ? DateTime.tryParse(text.substring(0, 10)) : null;
+  }
+
+  factory PhoneSyncRequest.fromJson(Map<String, dynamic> j) => PhoneSyncRequest(
+        id: (j['id'] as num).toInt(),
+        start: _day(j['start_date']),
+        endInclusive: _day(j['end_date']),
+      );
+
+  /// The messages to read: [start] up to the end of [endInclusive].
+  SmsTimeWindow get window {
+    final last = endInclusive;
+    final end = last == null ? null : DateTime(last.year, last.month, last.day + 1);
+    // A reversed range cannot come from the website, but never let a bad request crash the poller
+    return (start != null && end != null && !end.isAfter(start!)) ? SmsTimeWindow.between(start, null) : SmsTimeWindow.between(start, end);
+  }
 }
 
 /// One row of the transaction ledger.

@@ -63,6 +63,12 @@ abstract class FinanceApi {
   /// Say whether a payment was made on a credit card (when the app could not tell by itself).
   Future<void> setTransactionCard(int id, bool isCard);
 
+  /// What the website has asked this phone to check. Every call also tells the server the phone is listening.
+  Future<List<PhoneSyncRequest>> pendingPhoneRequests();
+
+  /// Tell the website how a request went: how many new transactions came in, or why the check could not finish.
+  Future<void> reportPhoneRequest(int id, {required bool ok, int imported = 0, String? message});
+
   /// Whether credit-card spending counts when the card's bill is paid (true) or when the card is used (false).
   Future<bool> cardsAtPayment();
   Future<bool> setCardsAtPayment(bool atPayment);
@@ -255,6 +261,26 @@ class HttpFinanceApi implements FinanceApi {
   @override
   Future<void> setTransactionCard(int id, bool isCard) async {
     await _send('PUT', '/transactions/$id/card', body: {'is_card': isCard});
+  }
+
+  @override
+  Future<List<PhoneSyncRequest>> pendingPhoneRequests() async {
+    final json = _map(await _send('GET', '/phone/sync-requests/pending'));
+    final rows = json['requests'];
+    return [
+      if (rows is List)
+        for (final row in rows)
+          if (row is Map) PhoneSyncRequest.fromJson(Map<String, dynamic>.from(row)),
+    ];
+  }
+
+  @override
+  Future<void> reportPhoneRequest(int id, {required bool ok, int imported = 0, String? message}) async {
+    await _send('POST', '/phone/sync-requests/$id/complete', body: {
+      'status': ok ? 'done' : 'failed',
+      'imported': imported,
+      if (message != null && message.isNotEmpty) 'message': message.length > 200 ? message.substring(0, 200) : message,
+    });
   }
 
   @override

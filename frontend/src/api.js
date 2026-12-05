@@ -337,6 +337,21 @@ export const api = {
     return handleResponse(res);
   },
 
+  // Ask the phone app to check its messages for a period (the app picks the request up while it runs)
+  async requestPhoneSync({ start_date, end_date } = {}) {
+    const res = await authFetch(`${BASE_URL}/phone/sync-requests`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start_date: start_date || null, end_date: end_date || null }),
+    });
+    return handleResponse(res);
+  },
+
+  async getPhoneSyncRequest(id) {
+    const res = await authFetch(`${BASE_URL}/phone/sync-requests/${id}`);
+    return handleResponse(res);
+  },
+
   // Preferences that change how the numbers are counted (e.g. credit cards at purchase or at bill payment)
   async getSettings() {
     const res = await authFetch(`${BASE_URL}/settings`);

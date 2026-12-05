@@ -241,6 +241,23 @@ class FakeFinanceApi implements FinanceApi {
         txns.add(txn(1000 + txns.length, m.merchant, m.amount, type: m.type, date: m.date, time: null, category: m.category));
       });
 
+  /// What the website has asked this phone to check; handed over (once) by [pendingPhoneRequests].
+  final List<PhoneSyncRequest> phoneRequests = [];
+
+  /// Reports the phone made: (request id, ok, imported, message).
+  final List<(int, bool, int, String?)> phoneReports = [];
+
+  @override
+  Future<List<PhoneSyncRequest>> pendingPhoneRequests() => _run('pendingPhoneRequests', () {
+        final handed = List.of(phoneRequests);
+        phoneRequests.clear();
+        return handed;
+      });
+
+  @override
+  Future<void> reportPhoneRequest(int id, {required bool ok, int imported = 0, String? message}) =>
+      _run('reportPhoneRequest', () => phoneReports.add((id, ok, imported, message)));
+
   /// The user's "count credit cards when the bill is paid" choice, as the server would keep it.
   bool cardsCountedAtPayment = false;
 

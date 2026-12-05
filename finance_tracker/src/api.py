@@ -23,7 +23,7 @@ import sqlite3
 import threading
 import time
 import urllib.parse
-from typing import Any, AsyncGenerator, Optional, Union
+from typing import Any, AsyncGenerator, Literal, Optional, Union
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile, status
@@ -58,6 +58,7 @@ from src.db import (
     ProcessedEmail,
     ProcessedNotification,
     PasswordReset,
+    PhoneSyncRequest,
     SqlVerdictStore,
     Subscription,
     Transaction,
@@ -74,7 +75,7 @@ from src.db import (
     save_investment_from_record,
     save_transaction,
 )
-from src import google_auth, mailer, ratelimit
+from src import google_auth, mailer, phone_sync, ratelimit
 from src.dates import fast_day, week_of_year_monday
 from src.bills import parse_due_reminder, upsert_sms_bill
 from src.cashflow import flow_kind, user_counts_cards_at_payment, user_own_names
@@ -1551,6 +1552,91 @@ def api_update_settings(
     user.count_cards_at_payment = payload.count_cards_at_payment
     session.commit()
     return _settings_payload(session, current_user)
+
+
+# ------------------------------------------------------------------------------
+# Website -> phone: "check your messages for this period" (see src/phone_sync.py)
+# ------------------------------------------------------------------------------
+
+class PhoneSyncAskRequest(BaseModel):
+    start_date: Optional[str] = Field(default=None, description="First day to check, YYYY-MM-DD (empty = from the beginning)")
+    end_date: Optional[str] = Field(default=None, description="Last day to check, YYYY-MM-DD (empty = up to now)")
+
+
+class PhoneSyncReport(BaseModel):
+    status: Literal["done", "failed"]
+    imported: int = Field(default=0, ge=0, le=1_000_000)
+    message: Optional[str] = Field(default=None, max_length=200)
+
+
+@app.post("/api/phone/sync-requests", tags=["Phone Sync"])
+def api_ask_phone_to_sync(
+    payload: PhoneSyncAskRequest,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """The website asks this account's phone to check its messages for a period.
+
+    Answers `unavailable` (no phone has ever connected to this account: nothing to ask), or the request, which
+    the website then watches with GET /api/phone/sync-requests/{id}.
+    """
+    user_id = current_user.get("sub", "default_user")
+    ratelimit.hit("phone-sync", user_id, 60, 3600, detail="Too many phone checks in the last hour. Please wait a little.")
+    try:
+        start = phone_sync.parse_day(payload.start_date, "start_date")
+        end = phone_sync.parse_day(payload.end_date, "end_date")
+        polled = phone_sync.last_poll(session, user_id)
+        if polled is None:
+            stats = _phone_stats(session, visible_user_ids(current_user))
+            if not (stats["sms_count"] or stats["notification_count"]):
+                return {"status": "unavailable", "reason": "no_phone",
+                        "message": "No phone is connected to this account yet. Sign in to the Android app with this account."}
+        req, _created = phone_sync.create_request(session, user_id, start, end)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    session.commit()
+    return phone_sync.serialize(req, polled)
+
+
+@app.get("/api/phone/sync-requests/pending", tags=["Phone Sync"])
+def api_phone_pending_sync_requests(
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """The phone asks what it should check. Every call also tells the server the phone is up and listening."""
+    user_id = current_user.get("sub", "default_user")
+    phone_sync.touch_presence(session, user_id)
+    claimed = phone_sync.claim_pending(session, user_id)
+    session.commit()
+    return {"requests": [{"id": r.id, "start_date": r.start_date, "end_date": r.end_date} for r in claimed]}
+
+
+@app.get("/api/phone/sync-requests/{request_id}", tags=["Phone Sync"])
+def api_get_phone_sync_request(
+    request_id: int,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Where a request stands: pending, claimed, done, failed or expired, and whether the phone is listening."""
+    req = _get_owned_row(session, PhoneSyncRequest, request_id, current_user)
+    return phone_sync.serialize(req, phone_sync.last_poll(session, req.user_id))
+
+
+@app.post("/api/phone/sync-requests/{request_id}/complete", tags=["Phone Sync"])
+def api_phone_report_sync(
+    request_id: int,
+    report: PhoneSyncReport,
+    current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """The phone says how a request went: how many new transactions it found, or why it could not check."""
+    req = _get_owned_row(session, PhoneSyncRequest, request_id, current_user)
+    if req.status in ("done", "failed"):
+        return phone_sync.serialize(req, phone_sync.last_poll(session, req.user_id))  # a repeated report changes nothing
+    phone_sync.touch_presence(session, req.user_id)
+    phone_sync.complete(session, req, report.status == "done", report.imported, report.message)
+    session.commit()
+    return phone_sync.serialize(req, phone_sync.last_poll(session, req.user_id))
 
 
 @app.post("/api/transactions/{txn_id}/not-a-transaction", tags=["Frontend API"])

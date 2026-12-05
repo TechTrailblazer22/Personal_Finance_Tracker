@@ -151,6 +151,25 @@ class AppMeta(Base):
     value = Column(String(200), nullable=False)
 
 
+class PhoneSyncRequest(Base):
+    """The website asking this account's phone app to check its messages for a date window (see phone_sync)."""
+
+    __tablename__ = "phone_sync_requests"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(128), nullable=False, index=True)
+    start_date = Column(String(10), nullable=True)  # YYYY-MM-DD, inclusive; None = from the beginning
+    end_date = Column(String(10), nullable=True)  # YYYY-MM-DD, inclusive; None = up to now
+    status = Column(String(12), nullable=False, default="pending")  # pending | claimed | done | failed
+    imported = Column(Integer, nullable=False, default=0)
+    message = Column(String(200), nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+    claimed_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (Index("idx_phone_sync_user_status", "user_id", "status"),)
+
+
 class SmsBlockedTemplate(Base):
     """SMS shapes that must never be imported again.
 

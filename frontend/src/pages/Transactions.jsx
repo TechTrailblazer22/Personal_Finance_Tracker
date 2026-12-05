@@ -5,6 +5,9 @@ import EmptyState from '../components/EmptyState';
 import { SkeletonTable } from '../components/Skeleton';
 import StatementUploadModal from '../components/StatementUploadModal';
 import PeriodSummary from '../components/PeriodSummary';
+import PhoneSyncBanner from '../components/PhoneSyncBanner';
+import { usePhoneSync } from '../hooks/usePhoneSync';
+import { phoneWindow } from '../utils/phoneSyncRequest';
 import { createLatestGate } from '../utils/latestRequest';
 import { inr } from '../utils/money';
 import {
@@ -71,6 +74,17 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
   const reloadLatest = React.useRef(() => {});
   const onSyncedLatest = React.useRef(onSynced);
   onSyncedLatest.current = onSynced;
+
+  // The phone app can be asked to check its messages for the searched period; when it finishes, show what it found
+  const phone = usePhoneSync({
+    onFinished: (res) => {
+      if (res.status === 'done' && Number(res.imported) > 0) {
+        reloadLatest.current();
+        onSyncedLatest.current?.();
+        onShowToast?.(`📱 Your phone found ${res.imported} new transaction${res.imported === 1 ? '' : 's'}.`, 'success');
+      }
+    },
+  });
 
   const startSync = async () => {
     if (syncInFlight.current) return; // searches in quick succession share one sync
@@ -192,6 +206,7 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
     setApplied(candidate);
     setSearchNonce((n) => n + 1);
     startSync(); // the list shows saved results straight away; anything new is added when the sync finishes
+    phone.ask(phoneWindow(candidate)); // and the phone is asked to check its messages for the same period
   };
 
   const clearFilters = () => {
@@ -487,6 +502,8 @@ export default function Transactions({ onShowToast, refreshKey, onOpenPayee, onS
           <button type="button" className="btn btn-secondary" onClick={startSync}>Retry</button>
         </div>
       )}
+
+      <PhoneSyncBanner request={phone.request} onRetry={phone.retry} />
 
       {/* What was searched, how many matched, and the totals for exactly those rows */}
       <div className="sx-results" aria-live="polite">

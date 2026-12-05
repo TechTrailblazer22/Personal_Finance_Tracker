@@ -8,6 +8,7 @@ import 'database_helper.dart';
 import 'finance_api.dart';
 import 'google_sign_in_gateway.dart';
 import 'permission_service.dart';
+import 'phone_commands.dart';
 import 'sms_reader.dart';
 import 'storage_service.dart';
 import 'transaction_sync.dart';
@@ -75,6 +76,9 @@ class AppServices {
   final SmsReader smsReader;
   final UrlOpener openUrl;
 
+  /// Listens for "check your messages" requests from the website. Null in tests, which have no timers to leak.
+  PhoneCommandService? phoneCommands;
+
   /// Bumped whenever data changes (an import, an edit, a new manual entry) so open screens reload.
   final ValueNotifier<int> dataVersion = ValueNotifier<int>(0);
 
@@ -85,7 +89,7 @@ class AppServices {
     final api = HttpFinanceApi(storage);
     final session = AuthSession(storage, api);
     api.onUnauthorized = () => session.expire();
-    return AppServices(
+    final services = AppServices(
       storage: storage,
       api: api,
       session: session,
@@ -94,6 +98,8 @@ class AppServices {
       captureLog: DatabaseCaptureLog(DatabaseHelper()),
       smsReader: AndroidSmsReader(),
     );
+    services.phoneCommands = PhoneCommandService(services);
+    return services;
   }
 }
 

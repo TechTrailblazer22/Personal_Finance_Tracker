@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/app_services.dart';
+import '../services/phone_commands.dart';
 import 'home_screen.dart';
 import 'more_screen.dart';
 import 'onboarding_screen.dart';
@@ -20,6 +21,21 @@ class _MainShellState extends State<MainShell> {
 
   int _index = _home;
   final Set<int> _visited = {_home};
+
+  PhoneCommandService? _phoneCommands;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // The website can ask this phone to check its messages; the shell is on screen exactly while signed in
+    _phoneCommands ??= ServicesScope.of(context).phoneCommands?..start();
+  }
+
+  @override
+  void dispose() {
+    _phoneCommands?.stop();
+    super.dispose();
+  }
 
   // Opening Transactions "on a month" from elsewhere: the request counter lets the tab react even
   // when the same month is requested twice.
