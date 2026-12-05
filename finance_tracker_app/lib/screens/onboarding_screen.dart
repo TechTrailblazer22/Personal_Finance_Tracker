@@ -6,6 +6,7 @@ import '../services/onboarding_controller.dart';
 import '../services/permission_service.dart';
 import '../services/storage_service.dart';
 import '../ui/widgets.dart';
+import '../ui/tokens.dart';
 
 /// First-run flow: links the account email, asks for the SMS and notification permissions
 /// automatically, and walks the user through Android's "Allow restricted settings" gate.
@@ -158,11 +159,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
                       padding: const EdgeInsets.only(top: 8),
                       child: Row(
                         children: [
-                          const Icon(Icons.check_circle, color: Colors.green),
+                          Icon(Icons.check_circle, color: toneColor(context, Tone.good)),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text('Permissions done. You are ready.',
-                                style: theme.textTheme.bodyMedium?.copyWith(color: Colors.green)),
+                                style: theme.textTheme.bodyMedium?.copyWith(color: toneColor(context, Tone.good), fontWeight: FontWeight.w600)),
                           ),
                         ],
                       ),
@@ -232,7 +233,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
                 : permission == AppPermission.battery
                     ? 'RECOMMENDED'
                     : 'OPTIONAL';
-    final chipColor = granted ? Colors.green : (blocked ? Colors.red : (permission.isRequired ? Colors.orange : Colors.blueGrey));
+    final chipColor = toneColor(context, granted ? Tone.good : (blocked ? Tone.bad : (permission.isRequired ? Tone.warn : Tone.neutral)));
 
     return Card(
       key: Key('perm_${permission.name}'),
@@ -244,8 +245,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
           children: [
             Row(
               children: [
-                Icon(icon, color: granted ? Colors.green : theme.colorScheme.primary),
-                const SizedBox(width: 10),
+                IconBadge(icon, color: granted ? toneColor(context, Tone.good) : theme.colorScheme.primary, size: 40),
+                const SizedBox(width: Space.md),
                 Expanded(child: Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold))),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -292,10 +293,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
 
     return Card(
       key: const Key('restricted_help'),
-      color: Colors.amber.withAlpha(35),
+      color: toneColor(context, Tone.warn).withValues(alpha: 0.10),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: Colors.amber.withAlpha(140)),
+        borderRadius: BorderRadius.circular(Radii.lg),
+        side: BorderSide(color: toneColor(context, Tone.warn).withValues(alpha: 0.45)),
       ),
       child: Padding(
         padding: const EdgeInsets.all(14),
@@ -304,7 +305,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> with WidgetsBinding
           children: [
             Row(
               children: [
-                const Icon(Icons.shield_outlined, color: Colors.amber),
+                Icon(Icons.shield_outlined, color: toneColor(context, Tone.warn)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text('Android is blocking this permission',

@@ -9,6 +9,7 @@ from datetime import date
 from unittest.mock import patch
 
 from src.cashflow import flow_kind
+from src.insights import InsightsEngine
 from src.parsers import sms_rules
 from tests.test_isolation_and_security import IsolationTestCase, _bearer
 
@@ -134,3 +135,99 @@ class TestCardSettingEndToEnd(IsolationTestCase):
         other = _bearer({"sub": "local|someone.else@example.com", "email": "someone.else@example.com", "name": "Someone Else"})
         res = self.client.put(f"/api/transactions/{self.swiggy}/card", json={"is_card": False}, headers=other)
         self.assertEqual(res.status_code, 404)
+
+
+class TestEveryPageFollowsTheSetting(IsolationTestCase):
+    """Overview, Spending Timeline, Channel Breakdown, AI Insights and the AI assistant count cards like Home does."""
+
+    def setUp(self):
+        super().setUp()
+        self.h = _bearer(ME)
+        me = ME["sub"]
+        self.add_txn(me, "Salary Co", 50000, type="credit", date="2026-10-01", n=1)
+        self.add_txn(me, "Swiggy", 1000, date="2026-10-05", category="Food", is_card=True, n=2)  # on a credit card
+        self.add_txn(me, "HDFC Credit Card Bill", 4000, date="2026-10-06", category="Bills", n=3)  # pays the card
+        self.add_txn(me, "Zomato", 500, date="2026-10-07", category="Food", n=4)
+
+    def set_cards_at_payment(self, on: bool):
+        res = self.client.put("/api/settings", json={"count_cards_at_payment": on}, headers=self.h)
+        self.assertEqual(res.status_code, 200, res.text)
+
+    def get(self, path: str):
+        res = self.client.get(path, headers=self.h)
+        self.assertEqual(res.status_code, 200, res.text)
+        return res.json()
+
+    def test_overview(self):
+        before = self.get("/api/analytics/overview")
+        self.assertEqual((before["cards_counted"], before["kpis"]["total_spend"]), ("at_purchase", 5500.0))
+        self.set_cards_at_payment(True)
+        after = self.get("/api/analytics/overview")
+        self.assertEqual((after["cards_counted"], after["kpis"]["total_spend"]), ("at_payment", 4500.0))
+        self.assertEqual(after["kpis"]["total_credits"], 50000.0)  # income is unaffected
+        food = next(c for c in after["category_breakdown"] if c["category"] == "Food")
+        self.assertEqual((food["amount"], food["count"]), (500.0, 1))  # the swiped Swiggy is gone, Zomato stays
+
+    def test_spending_timeline(self):
+        self.assertEqual(self.get("/api/analytics/spending")["summary"]["all_time_spend"], 5500.0)
+        self.set_cards_at_payment(True)
+        data = self.get("/api/analytics/spending")
+        self.assertEqual((data["cards_counted"], data["summary"]["all_time_spend"]), ("at_payment", 4500.0))
+        self.assertEqual(data["monthly"][-1]["spend"], 4500.0)
+
+    def test_channel_breakdown(self):
+        before = self.get("/api/analytics/channels")
+        self.assertEqual((before["summary"]["notif_spend"], before["summary"]["total_records"]), (5500.0, 4))
+        self.set_cards_at_payment(True)
+        after = self.get("/api/analytics/channels")
+        self.assertEqual((after["cards_counted"], after["summary"]["notif_spend"], after["summary"]["total_records"]), ("at_payment", 4500.0, 3))
+
+    def test_insights_engine_leaves_card_purchases_out_of_categories_and_the_weekly_summary(self):
+        me = [ME["sub"]]
+        with self.Session() as s:
+            default = {c.category: c.current_spend for c in InsightsEngine(s, user_ids=me).get_monthly_spend_by_category("2026-10")}
+            cards_off = {
+                c.category: c.current_spend
+                for c in InsightsEngine(s, user_ids=me, exclude_cards=True).get_monthly_spend_by_category("2026-10")
+            }
+            text_default = InsightsEngine(s, user_ids=me).generate_weekly_summary(use_llm=False, reference_date=date(2026, 10, 8))
+            text_cards_off = InsightsEngine(s, user_ids=me, exclude_cards=True).generate_weekly_summary(
+                use_llm=False, reference_date=date(2026, 10, 8)
+            )
+        self.assertEqual((default["Food"], cards_off["Food"]), (1500.0, 500.0))
+        self.assertEqual(default["Bills"], cards_off["Bills"])  # the bank debit that pays the card still counts
+        self.assertIn("Rs. 5,500.00", text_default)
+        self.assertIn("Rs. 4,500.00", text_cards_off)
+
+    def test_insights_endpoint_reports_the_mode(self):
+        self.assertEqual(self.get("/api/insights")["cards_counted"], "at_purchase")
+        self.set_cards_at_payment(True)
+        self.assertEqual(self.get("/api/insights")["cards_counted"], "at_payment")
+
+    def test_subscriptions_still_see_card_charges(self):
+        me = ME["sub"]
+        for i, day in enumerate(("2026-09-20", "2026-10-20")):
+            self.add_txn(me, "Netflix", 499, date=day, category="Entertainment", is_card=True, n=f"nf{i}")
+        self.set_cards_at_payment(True)
+        with patch("src.insights.today_ist", return_value=date(2026, 10, 25)):
+            merchants = [s["merchant"] for s in self.get("/api/subscriptions")["items"]]
+        self.assertIn("Netflix", merchants)  # a subscription billed to a card is still a subscription
+
+    def test_the_assistant_is_told_how_cards_are_counted(self):
+        from src.api import _chat_sql_prompt
+
+        off = _chat_sql_prompt("how much did I spend?", date(2026, 10, 18))
+        on = _chat_sql_prompt("how much did I spend?", date(2026, 10, 18), cards_at_payment=True)
+        self.assertNotIn("is_card = 0", off)
+        self.assertIn("is_card = 0", on)
+        self.assertIn("is_card", off)  # the column is visible either way, so the model can answer "which were card purchases"
+
+    def test_the_assistant_can_read_the_card_column_and_its_fallback_follows_the_setting(self):
+        self.set_cards_at_payment(True)
+        # the assistant opens the database file itself, so point it at this test's database
+        with patch("src.api.get_db_path", return_value=self.db_path), patch("src.api.LlmFallbackParser.is_available", return_value=False):
+            res = self.client.post("/api/chat", json={"query": "what is my total?"}, headers=self.h)
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertIn("is_card = 0", body["sql"])
+        self.assertEqual(sum(r["total_amount"] for r in body["rows"]), 4500.0)

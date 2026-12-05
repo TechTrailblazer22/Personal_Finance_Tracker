@@ -4,6 +4,8 @@ import '../models/finance_models.dart';
 import '../services/app_services.dart';
 import '../services/finance_api.dart';
 import '../services/google_sign_in_gateway.dart';
+import '../ui/theme.dart';
+import '../ui/tokens.dart';
 import '../ui/widgets.dart';
 import 'forgot_password_screen.dart';
 
@@ -122,33 +124,48 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
     final notice = ServicesScope.of(context).session.notice;
 
     return Scaffold(
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(Space.xl),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 440),
               child: AutofillGroup(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Icon(Icons.account_balance_wallet_outlined, size: 48, color: theme.colorScheme.primary),
-                    const SizedBox(height: 12),
+                    // The brand mark: the wallet on the same gradient as Home's headline band
+                    Center(
+                      child: ExcludeSemantics(
+                        child: Container(
+                          width: 72,
+                          height: 72,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(Radii.lg),
+                            gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [colors.heroStart, colors.heroEnd]),
+                          ),
+                          child: Icon(Icons.account_balance_wallet_outlined, size: 36, color: colors.onHero),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: Space.lg),
                     Text(
                       'Finance Tracker',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: Space.sm),
                     Text(
                       _registering ? 'Create your account' : 'Sign in to see your payments',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodyLarge?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: Space.xl),
                     SegmentedButton<bool>(
                       key: const Key('auth_mode'),
                       segments: const [

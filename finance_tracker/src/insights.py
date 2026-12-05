@@ -152,6 +152,7 @@ class InsightsEngine:
         self,
         session: Optional[Session] = None,
         user_ids: Optional[list[str]] = None,
+        exclude_cards: bool = False,
     ) -> None:
         """Initialize Insights Engine with database session.
 
@@ -159,8 +160,12 @@ class InsightsEngine:
             session: Optional SQLAlchemy Session. If None, session is created on-demand.
             user_ids: Optional user identifiers to scope every query to. None means all users
                 (used by the CLI and the legacy Streamlit dashboard).
+            exclude_cards: Leave credit-card purchases out of spend and income (the user counts cards when the
+                bill is paid, so the bank debit that pays it is what counts). Recurring-charge detection is
+                not affected: a subscription billed to a card is still a subscription.
         """
         self._external_session = session
+        self.exclude_cards = exclude_cards
         self.user_ids = list(user_ids) if user_ids is not None else None
         self.engine = get_engine()
         self.SessionLocal = get_session_factory(self.engine)
@@ -214,6 +219,8 @@ class InsightsEngine:
                 Transaction.category,
                 Transaction.amount,
             ).where(Transaction.type.in_(["debit", "bill"]))
+            if self.exclude_cards:
+                stmt = stmt.where(Transaction.is_card.is_(False))
             stmt = self._scope(stmt, Transaction)
 
             rows = session.execute(stmt).all()
@@ -619,6 +626,8 @@ class InsightsEngine:
                 Transaction.date >= week_ago_str,
                 Transaction.date < ref_end_str,
             )
+            if self.exclude_cards:
+                stmt = stmt.where(Transaction.is_card.is_(False))
             stmt = self._scope(stmt, Transaction)
             weekly_txns = list(session.scalars(stmt).all())
 

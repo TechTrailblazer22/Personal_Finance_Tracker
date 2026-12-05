@@ -7,6 +7,8 @@ import '../services/app_services.dart';
 import '../services/finance_api.dart';
 import '../ui/format.dart';
 import '../ui/widgets.dart';
+import '../ui/theme.dart';
+import '../ui/tokens.dart';
 
 /// Upcoming and paid bills, with a one-tap "Mark paid".
 class BillsScreen extends StatefulWidget {
@@ -68,13 +70,13 @@ class _BillsScreenState extends State<BillsScreen> {
         child: switch (l.status) {
           LoadStatus.loading => ListView(padding: const EdgeInsets.all(16), children: const [SkeletonBox(height: 72), SizedBox(height: 12), SkeletonBox(height: 72)]),
           LoadStatus.error => ListView(children: [SizedBox(height: 420, child: ErrorState(message: l.error ?? 'Please try again.', onRetry: l.load))]),
-          LoadStatus.ready => _content(l.data!, theme),
+          LoadStatus.ready => _content(context, l.data!, theme),
         },
       ),
     );
   }
 
-  Widget _content(BillsPage page, ThemeData theme) {
+  Widget _content(BuildContext context, BillsPage page, ThemeData theme) {
     if (page.items.isEmpty) {
       return ListView(children: const [
         SizedBox(
@@ -90,6 +92,7 @@ class _BillsScreenState extends State<BillsScreen> {
     final pending = page.items.where((b) => !b.isPaid).toList();
     final paid = page.items.where((b) => b.isPaid).toList();
 
+    final colors = FinanceColors.of(context);
     final today = DateTime.now();
     final startOfToday = DateTime(today.year, today.month, today.day);
     int? daysLate(BillItem b) {
@@ -107,6 +110,12 @@ class _BillsScreenState extends State<BillsScreen> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  IconBadge(
+                    b.isPaid ? Icons.check_circle_outline : (daysLate(b) != null ? Icons.event_busy_outlined : Icons.event_note_outlined),
+                    color: b.isPaid ? colors.credit : (daysLate(b) != null ? colors.debit : colors.warning),
+                    size: 40,
+                  ),
+                  const SizedBox(width: Space.md),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -125,7 +134,7 @@ class _BillsScreenState extends State<BillsScreen> {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  if (b.isPaid) const StatusPill('PAID', tone: Tone.good) else Text(formatInr(b.amountDue), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  if (b.isPaid) const StatusPill('PAID', tone: Tone.good) else Text(formatInr(b.amountDue), style: tabular(const TextStyle(fontWeight: FontWeight.w700))),
                 ],
               ),
               // A full-size button on its own line: small inline buttons are hard to hit
@@ -139,15 +148,15 @@ class _BillsScreenState extends State<BillsScreen> {
         );
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: const EdgeInsets.fromLTRB(Space.page, Space.sm, Space.page, Space.xl),
       children: [
         if (pending.isNotEmpty)
           SectionCard(
             title: 'To pay · ${formatInr(page.pendingAmount)}',
-            child: Column(children: [for (final b in pending) tile(b)]),
+            child: Column(children: [for (var i = 0; i < pending.length; i++) ...[if (i > 0) const Divider(height: Space.lg), tile(pending[i])]]),
           ),
-        if (pending.isNotEmpty && paid.isNotEmpty) const SizedBox(height: 16),
-        if (paid.isNotEmpty) SectionCard(title: 'Paid', child: Column(children: [for (final b in paid) tile(b)])),
+        if (pending.isNotEmpty && paid.isNotEmpty) const SizedBox(height: Space.lg),
+        if (paid.isNotEmpty) SectionCard(title: 'Paid', child: Column(children: [for (var i = 0; i < paid.length; i++) ...[if (i > 0) const Divider(height: Space.lg), tile(paid[i])]])),
       ],
     );
   }

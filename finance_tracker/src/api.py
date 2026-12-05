@@ -651,6 +651,16 @@ def _parse_day(value: Optional[str], name: str) -> Optional[Any]:
         raise HTTPException(status_code=400, detail=f"{name} must look like YYYY-MM-DD")
 
 
+def _without_card_purchases(stmt: Any, cards_at_payment: bool) -> Any:
+    """When the user counts credit cards at bill payment, leave card purchases out of a query over transactions."""
+    return stmt.where(Transaction.is_card.is_(False)) if cards_at_payment else stmt
+
+
+def _cards_counted(cards_at_payment: bool) -> str:
+    """How the user counts credit cards, as the clients are told it: 'at_payment' or 'at_purchase'."""
+    return "at_payment" if cards_at_payment else "at_purchase"
+
+
 def _get_owned_row(session: Session, model: Any, row_id: int, current_user: dict) -> Any:
     """Load a row by id, hiding it (404) unless it belongs to the caller."""
     row = session.get(model, row_id)
@@ -1397,7 +1407,7 @@ def api_get_transactions(
                 excluded["count"] += int(n)
 
     summary = totals.as_dict()
-    summary["cards_counted"] = "at_payment" if cards_at_payment else "at_purchase"
+    summary["cards_counted"] = _cards_counted(cards_at_payment)
     if week and week.lower() != "all":
         summary["excluded_from_home"] = _excluded_from_home(session, filters, current_user)
     else:
@@ -1702,8 +1712,10 @@ def api_analytics_overview(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Compute dashboard overview statistics, trends, and category distribution."""
-    user_id = current_user.get("sub", "default_user")
-    stmt = select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))).order_by(Transaction.date.desc())
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
+    stmt = _without_card_purchases(
+        select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))), cards_at_payment
+    ).order_by(Transaction.date.desc())
     records = list(session.scalars(stmt).all())
 
     now_utc = datetime.now(timezone.utc)
@@ -1858,6 +1870,7 @@ def api_analytics_overview(
         "category_breakdown": category_breakdown,
         "monthly_trend": monthly_trend,
         "recent_transactions": recent_items,
+        "cards_counted": _cards_counted(cards_at_payment),
     }
 
 
@@ -1876,12 +1889,10 @@ def api_analytics_spending(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Return spending aggregated by week, month, and year for the SpendingTimeline dashboard."""
-    user_id = current_user.get("sub", "default_user")
-    stmt = (
-        select(Transaction)
-        .where(Transaction.user_id.in_(visible_user_ids(current_user)))
-        .order_by(Transaction.date.asc())
-    )
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
+    stmt = _without_card_purchases(
+        select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))), cards_at_payment
+    ).order_by(Transaction.date.asc())
     records = list(session.scalars(stmt).all())
 
     weekly: dict[str, dict[str, Any]] = {}
@@ -1946,7 +1957,8 @@ def api_analytics_spending(
             "all_time_spend": all_time_spend,
             "all_time_income": all_time_income,
             "all_time_net": round(all_time_income - all_time_spend, 2),
-        }
+        },
+        "cards_counted": _cards_counted(cards_at_payment),
     }
 
 
@@ -2251,8 +2263,10 @@ def api_analytics_channels(
     Fulfills the explicit user requirement:
     "see monthly and weekly records of gmails and notifications individually."
     """
-    user_id = current_user.get("sub", "default_user")
-    stmt = select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))).order_by(Transaction.date.desc())
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
+    stmt = _without_card_purchases(
+        select(Transaction).where(Transaction.user_id.in_(visible_user_ids(current_user))), cards_at_payment
+    ).order_by(Transaction.date.desc())
     records = list(session.scalars(stmt).all())
 
     months_dict: dict[str, dict[str, Any]] = {}
@@ -2398,6 +2412,7 @@ def api_analytics_channels(
         "available_weeks": [w["period"] for w in weekly_records],
         "monthly_records": monthly_records,
         "weekly_records": weekly_records,
+        "cards_counted": _cards_counted(cards_at_payment),
     }
 
 
@@ -2549,7 +2564,8 @@ def api_get_insights(
     session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Generate financial insights and detect category spend anomalies."""
-    engine_inst = InsightsEngine(session, user_ids=visible_user_ids(current_user))
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
+    engine_inst = InsightsEngine(session, user_ids=visible_user_ids(current_user), exclude_cards=cards_at_payment)
     category_spends = engine_inst.get_monthly_spend_by_category()
 
     anomalies = []
@@ -2569,6 +2585,7 @@ def api_get_insights(
     return {
         "anomalies": anomalies,
         "narrative": narrative,
+        "cards_counted": _cards_counted(cards_at_payment),
     }
 
 
@@ -2664,7 +2681,7 @@ def api_sync_transactions(
 
 # Columns exposed to the AI chat. user_id and dedup/notification internals are deliberately omitted.
 _CHAT_VIEW_COLUMNS = {
-    "transactions": "id, date, amount, currency, type, merchant, account_last4, category, source, sources, upi_ref, confidence",
+    "transactions": "id, date, amount, currency, type, merchant, account_last4, category, source, sources, upi_ref, confidence, is_card",
     "bills": "id, biller_name, amount_due, minimum_due, due_date, status, account_last4, paid_date",
     "subscriptions": "id, merchant, amount, currency, frequency, last_charge_date, next_expected_date, category, is_active, previous_amount, price_hike_detected",
     "investments": "id, date, institution, investment_type, amount, units, nav, folio_or_account, status",
@@ -2727,11 +2744,27 @@ def run_sandboxed_query(sql_query: str, user_ids: list[str]) -> tuple[list[str],
         conn.close()
 
 
-def _chat_sql_prompt(question: str, today: Any, previous_sql: Optional[str] = None, error: Optional[str] = None) -> str:
+def _chat_sql_prompt(
+    question: str,
+    today: Any,
+    previous_sql: Optional[str] = None,
+    error: Optional[str] = None,
+    cards_at_payment: bool = False,
+) -> str:
     """Instructions for the model that writes the assistant's SQL. Only the question is sent, never data."""
     schema = "\n".join(f"- {table}({columns})" for table, columns in _CHAT_VIEW_COLUMNS.items())
     this_month = today.strftime("%Y-%m")
     last_month = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    # With this user's choice, a purchase made on a credit card is not spending (the bank debit that pays the card
+    # bill is), so every spending or income total has to leave is_card = 1 rows out
+    card_rule = (
+        "- This person counts credit cards when the card bill is paid: transactions with is_card = 1 (purchases "
+        "made on a credit card) are NOT spending or income, so add AND is_card = 0 to every spending or income total. "
+        "The bank debit that pays the card bill is ordinary spending.\n"
+        if cards_at_payment
+        else ""
+    )
+    card_example = " AND is_card = 0" if cards_at_payment else ""
     prompt = (
         "You write ONE read-only SQLite SELECT query that answers a question about a person's finances "
         "(India, all amounts in INR).\n"
@@ -2742,6 +2775,7 @@ def _chat_sql_prompt(question: str, today: Any, previous_sql: Optional[str] = No
         "- transactions.type is 'debit' (money spent), 'credit' (money received), 'investment' or 'bill'.\n"
         "- Spending means type IN ('debit', 'bill') AND category <> 'Transfers'; income means type = 'credit' AND "
         "category <> 'Transfers' (transfers between the person's own accounts are neither).\n"
+        f"{card_rule}"
         f"- category is one of: {', '.join(VALID_CATEGORIES)}.\n"
         "- Match a merchant with LOWER(merchant) LIKE '%name%'.\n\n"
         "Rules: SELECT or WITH only, a single statement, no comments. Totals use SUM(amount) AS total_amount, "
@@ -2750,10 +2784,10 @@ def _chat_sql_prompt(question: str, today: Any, previous_sql: Optional[str] = No
         "Examples:\n"
         f"Q: How much did I spend on food last month?\n"
         f"SQL: SELECT SUM(amount) AS total_amount FROM transactions WHERE type IN ('debit', 'bill') "
-        f"AND category = 'Food' AND substr(date, 1, 7) = '{last_month}'\n"
+        f"AND category = 'Food'{card_example} AND substr(date, 1, 7) = '{last_month}'\n"
         f"Q: Spending by category this month\n"
         f"SQL: SELECT category, SUM(amount) AS total_amount FROM transactions WHERE type IN ('debit', 'bill') "
-        f"AND category <> 'Transfers' AND substr(date, 1, 7) = '{this_month}' GROUP BY category "
+        f"AND category <> 'Transfers'{card_example} AND substr(date, 1, 7) = '{this_month}' GROUP BY category "
         f"ORDER BY total_amount DESC\n\n"
         f"Question: {json.dumps(question)}\n"
     )
@@ -2777,6 +2811,7 @@ def _ask_for_chat_sql(llm: LlmFallbackParser, prompt: str) -> Optional[str]:
 def api_financial_chat(
     payload: ChatQueryRequest,
     current_user: dict = Depends(get_current_user),
+    session: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Read-only AI Assistant over the caller's personal finance data."""
     user_query = payload.query.strip()
@@ -2787,9 +2822,10 @@ def api_financial_chat(
     sql_query: Optional[str] = None
     used_ai = False
     today = datetime.now(IST).date()
+    cards_at_payment = user_counts_cards_at_payment(session, current_user)
 
     if llm.is_available():
-        sql_query = _ask_for_chat_sql(llm, _chat_sql_prompt(user_query, today))
+        sql_query = _ask_for_chat_sql(llm, _chat_sql_prompt(user_query, today, cards_at_payment=cards_at_payment))
         used_ai = sql_query is not None
 
     if not sql_query:
@@ -2807,7 +2843,11 @@ def api_financial_chat(
         elif "gmail" in q_low or "email" in q_low:
             sql_query = "SELECT date, amount, merchant, category, sources FROM transactions WHERE LOWER(sources) LIKE '%email%' ORDER BY date DESC"
         elif "total" in q_low or "how much" in q_low:
-            sql_query = "SELECT category, SUM(amount) as total_amount FROM transactions WHERE type IN ('debit', 'bill') GROUP BY category ORDER BY total_amount DESC"
+            sql_query = (
+                "SELECT category, SUM(amount) as total_amount FROM transactions WHERE type IN ('debit', 'bill')"
+                + (" AND is_card = 0" if cards_at_payment else "")
+                + " GROUP BY category ORDER BY total_amount DESC"
+            )
         else:
             sql_query = "SELECT date, amount, merchant, category, type, sources FROM transactions ORDER BY date DESC LIMIT 10"
 
@@ -2828,7 +2868,9 @@ def api_financial_chat(
             # A model's query is often one small mistake away from working: let it correct itself once
             if not used_ai:
                 raise
-            fixed = _ask_for_chat_sql(llm, _chat_sql_prompt(user_query, today, stripped, str(first_err)[:200]))
+            fixed = _ask_for_chat_sql(
+                llm, _chat_sql_prompt(user_query, today, stripped, str(first_err)[:200], cards_at_payment=cards_at_payment)
+            )
             fixed = (fixed or "").strip().rstrip(";").strip()
             if not fixed or ";" in fixed or fixed == stripped:
                 raise

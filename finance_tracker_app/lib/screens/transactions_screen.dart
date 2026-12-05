@@ -6,6 +6,7 @@ import '../models/finance_models.dart';
 import '../models/search_filters.dart';
 import '../services/app_services.dart';
 import '../ui/format.dart';
+import '../ui/tokens.dart';
 import '../ui/txn_tile.dart';
 import '../ui/widgets.dart';
 import 'payee_screen.dart';
@@ -182,6 +183,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         // One list for every state, so the search form keeps what was typed while results load
         child: ListView(
           controller: _scroll,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
           children: [
@@ -318,7 +320,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
         ),
       for (final day in days) ...[
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
+          padding: const EdgeInsets.fromLTRB(Space.xs, Space.lg, Space.xs, Space.sm),
           child: Semantics(
             header: true,
             child: Text(
@@ -327,8 +329,23 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
             ),
           ),
         ),
-        for (final item in day.items)
-          TxnTile(item: item, showDay: false, onTap: () => _openDetails(item), onLongPress: () => _openDetails(item)),
+        // One card per day, rows separated by hairlines that start after the avatar
+        Card(
+          child: Column(
+            children: [
+              for (var i = 0; i < day.items.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: Space.lg + 44 + Space.lg),
+                TxnTile(
+                  item: day.items[i],
+                  showDay: false,
+                  inset: true,
+                  onTap: () => _openDetails(day.items[i]),
+                  onLongPress: () => _openDetails(day.items[i]),
+                ),
+              ],
+            ],
+          ),
+        ),
       ],
       if (c.loadingMore) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
       if (c.loadMoreError != null)

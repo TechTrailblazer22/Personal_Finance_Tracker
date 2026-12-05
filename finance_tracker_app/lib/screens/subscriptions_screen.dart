@@ -6,6 +6,7 @@ import '../models/finance_models.dart';
 import '../services/app_services.dart';
 import '../ui/format.dart';
 import '../ui/widgets.dart';
+import '../ui/tokens.dart';
 
 /// Recurring charges the app has detected, with price-rise warnings.
 class SubscriptionsScreen extends StatefulWidget {
@@ -62,7 +63,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                   ),
                 ])
               : ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                  padding: const EdgeInsets.fromLTRB(Space.page, Space.sm, Space.page, Space.xl),
                   children: [
                     SectionCard(
                       child: Column(
@@ -74,8 +75,17 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    for (final s in l.data!.items) ...[_SubscriptionTile(s), const Divider(height: 1)],
+                    const SizedBox(height: Space.md),
+                    Card(
+                      child: Column(
+                        children: [
+                          for (var i = 0; i < l.data!.items.length; i++) ...[
+                            if (i > 0) const Divider(height: 1, indent: Space.lg + 40 + Space.lg),
+                            _SubscriptionTile(l.data!.items[i]),
+                          ],
+                        ],
+                      ),
+                    ),
                   ],
                 ),
         },
@@ -93,14 +103,15 @@ class _SubscriptionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final next = sub.nextExpectedDate.isEmpty || sub.nextExpectedDate == '----' ? null : friendlyDay(sub.nextExpectedDate);
     return ListTile(
-      contentPadding: EdgeInsets.zero,
+      contentPadding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: 2),
+      leading: IconBadge(categoryStyle('subscriptions').icon, color: sub.isActive ? categoryStyle('subscriptions').color : Theme.of(context).colorScheme.outline, size: 40),
       title: Text(sub.merchant, style: const TextStyle(fontWeight: FontWeight.w600)),
       subtitle: Text([sub.frequency, if (next != null) 'next $next', if (!sub.isActive) 'inactive'].join(' · ')),
       trailing: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          Text(formatInr(sub.amount), style: const TextStyle(fontWeight: FontWeight.w700)),
+          Text(formatInr(sub.amount), style: tabular(const TextStyle(fontWeight: FontWeight.w700))),
           if (sub.priceHike) StatusPill(sub.previousAmount != null ? 'UP from ${formatInr(sub.previousAmount!)}' : 'PRICE UP', tone: Tone.warn),
         ],
       ),

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CardsCountedNote from '../components/CardsCountedNote';
 import { Sparkles, AlertTriangle, CheckCircle2, RefreshCw, TrendingUp } from 'lucide-react';
 import { api } from '../api';
 import { useRefreshOn } from '../hooks/useRefreshOn';
@@ -26,6 +27,7 @@ export default function AiInsights({ onShowToast, refreshKey }) {
 
   return (
     <div className="page-container">
+      <CardsCountedNote mode={data?.cards_counted} />
       {/* Executive Narrative Brief Panel */}
       <div className="panel" style={{ background: 'linear-gradient(135deg, rgba(99,102,241,0.12) 0%, rgba(15,23,42,0.85) 100%)', borderColor: 'rgba(99,102,241,0.3)' }}>
         <div className="panel-header">

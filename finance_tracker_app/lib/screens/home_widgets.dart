@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/dashboard_data.dart';
 import '../ui/format.dart';
 import '../ui/theme.dart';
+import '../ui/tokens.dart';
 import '../ui/widgets.dart';
 
 String _signed(double v) => v == 0 ? formatInr(0) : '${v > 0 ? '+' : '-'}${formatInr(v.abs())}';
@@ -14,8 +15,11 @@ String formatPercentChange(double? pct) {
 }
 
 /// Credit / debit / net for a period, optionally with the change versus last month.
+///
+/// With [hero] the card leads with the net figure on a brand-coloured band (used for the current month, the
+/// number a person opens the app to see); otherwise it is a plain card (year to date).
 class CashFlowCard extends StatelessWidget {
-  const CashFlowCard({super.key, required this.title, required this.note, required this.flow, this.versus, this.showSavings = false});
+  const CashFlowCard({super.key, required this.title, required this.note, required this.flow, this.versus, this.showSavings = false, this.hero = false});
 
   final String title;
   final String note;
@@ -25,49 +29,44 @@ class CashFlowCard extends StatelessWidget {
   /// Adds the savings rate (share of income kept) under the figures.
   final bool showSavings;
 
-  @override
-  Widget build(BuildContext context) {
+  /// Lead with the net figure on a coloured band.
+  final bool hero;
+
+  String _count(int n) => '$n transaction${n == 1 ? '' : 's'}';
+
+  /// "+11.1% vs last month", coloured by whether the change is good news (or [fixed] when it sits on the band).
+  Widget _delta(BuildContext context, double? pct, {required bool higherIsBetter, Color? fixed}) {
     final theme = Theme.of(context);
     final colors = FinanceColors.of(context);
-
-    String count(int n) => '$n transaction${n == 1 ? '' : 's'}';
-
-    Widget delta(double? pct, {required bool higherIsBetter}) {
-      if (versus == null) return const SizedBox.shrink();
-      if (pct == null) {
-        return Text('No comparison yet', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant));
-      }
-      final flat = pct.abs() < 0.05;
-      final good = higherIsBetter ? pct > 0 : pct < 0;
-      final color = flat ? theme.colorScheme.onSurfaceVariant : (good ? colors.credit : colors.debit);
-      return Semantics(
-        label: '${formatPercentChange(pct)} compared with the ${versus!.basis}',
-        excludeSemantics: true,
-        child: Text('${formatPercentChange(pct)} vs last month', style: theme.textTheme.bodySmall?.copyWith(color: color, fontWeight: FontWeight.w700)),
-      );
+    if (versus == null) return const SizedBox.shrink();
+    if (pct == null) {
+      return Text('No comparison yet', style: theme.textTheme.bodySmall?.copyWith(color: fixed ?? theme.colorScheme.onSurfaceVariant));
     }
+    final flat = pct.abs() < 0.05;
+    final good = higherIsBetter ? pct > 0 : pct < 0;
+    final color = fixed ?? (flat ? theme.colorScheme.onSurfaceVariant : (good ? colors.credit : colors.debit));
+    return Semantics(
+      label: '${formatPercentChange(pct)} compared with the ${versus!.basis}',
+      excludeSemantics: true,
+      child: Text('${formatPercentChange(pct)} vs last month', style: theme.textTheme.bodySmall?.copyWith(color: color, fontWeight: FontWeight.w700)),
+    );
+  }
 
-    Widget tile(String label, String value, String sub, Color color, Widget? extra) => Expanded(
-          child: Semantics(
-            label: '$label $value, $sub',
-            excludeSemantics: extra == null,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                const SizedBox(height: 4),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(value, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: color)),
-                ),
-                const SizedBox(height: 2),
-                Text(sub, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                if (extra != null) ...[const SizedBox(height: 4), extra],
-              ],
-            ),
-          ),
-        );
+  Widget _netVersusLast(BuildContext context) {
+    final theme = Theme.of(context);
+    return Text(
+      versus!.netChange == 0 ? 'Compared with the ${versus!.basis}.' : 'Net ${_signed(versus!.netChange)} versus the ${versus!.basis}.',
+      key: const Key('net_vs_last'),
+      style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => hero ? _buildHero(context) : _buildPlain(context);
+
+  Widget _buildPlain(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
 
     return SectionCard(
       title: title,
@@ -75,28 +74,122 @@ class CashFlowCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(note, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-          const SizedBox(height: 12),
+          const SizedBox(height: Space.md),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              tile('Credit', formatInr(flow.credit), count(flow.creditCount), colors.credit, versus == null ? null : delta(versus!.creditPct, higherIsBetter: true)),
-              const SizedBox(width: 12),
-              tile('Debit', formatInr(flow.debit), count(flow.debitCount), colors.debit, versus == null ? null : delta(versus!.debitPct, higherIsBetter: false)),
-              const SizedBox(width: 12),
-              tile('Net', _signed(flow.net), flow.net >= 0 ? 'saved' : 'overspent', flow.net >= 0 ? colors.credit : colors.debit, null),
+              MetricTile(label: 'Credit', value: formatInr(flow.credit), sub: _count(flow.creditCount), color: colors.credit, extra: versus == null ? null : _delta(context, versus!.creditPct, higherIsBetter: true)),
+              const SizedBox(width: Space.md),
+              MetricTile(label: 'Debit', value: formatInr(flow.debit), sub: _count(flow.debitCount), color: colors.debit, extra: versus == null ? null : _delta(context, versus!.debitPct, higherIsBetter: false)),
+              const SizedBox(width: Space.md),
+              MetricTile(label: 'Net', value: _signed(flow.net), sub: flow.net >= 0 ? 'saved' : 'overspent', color: flow.net >= 0 ? colors.credit : colors.debit),
             ],
           ),
-          if (versus != null && versus!.previousHasData) ...[
-            const SizedBox(height: 12),
-            Text(
-              versus!.netChange == 0
-                  ? 'Compared with the ${versus!.basis}.'
-                  : 'Net ${_signed(versus!.netChange)} versus the ${versus!.basis}.',
-              key: const Key('net_vs_last'),
-              style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          if (versus != null && versus!.previousHasData) ...[const SizedBox(height: Space.md), _netVersusLast(context)],
+          if (showSavings) ...[const SizedBox(height: Space.lg), _SavingsRate(flow: flow)],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHero(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
+    final on = colors.onHero;
+    final onMuted = on.withValues(alpha: 0.92);
+
+    // Credit and debit sit on the band as translucent panels: an arrow and a word say which is which, not colour
+    Widget panel(IconData icon, String label, double amount, int n, Widget? delta) {
+      final value = formatInr(amount);
+      return Expanded(
+        child: Semantics(
+          label: '$label $value, ${_count(n)}',
+          excludeSemantics: delta == null,
+          child: Container(
+            padding: const EdgeInsets.all(Space.md),
+            decoration: BoxDecoration(color: on.withValues(alpha: 0.13), borderRadius: BorderRadius.circular(Radii.md)),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(children: [
+                  Icon(icon, size: 16, color: onMuted),
+                  const SizedBox(width: 6),
+                  Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelMedium?.copyWith(color: onMuted, fontWeight: FontWeight.w600))),
+                ]),
+                const SizedBox(height: Space.xs),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value, style: tabular(theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800, color: on))),
+                ),
+                const SizedBox(height: 2),
+                Text(_count(n), style: theme.textTheme.bodySmall?.copyWith(color: onMuted)),
+                if (delta != null) ...[const SizedBox(height: Space.xs), delta],
+              ],
             ),
-          ],
-          if (showSavings) ...[const SizedBox(height: 16), _SavingsRate(flow: flow)],
+          ),
+        ),
+      );
+    }
+
+    final netValue = _signed(flow.net);
+    final netSub = flow.net >= 0 ? 'saved' : 'overspent';
+
+    return Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(Space.lg),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [colors.heroStart, colors.heroEnd]),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Semantics(header: true, child: Text(title, style: theme.textTheme.titleSmall?.copyWith(color: on, fontWeight: FontWeight.w700))),
+                Text(note, style: theme.textTheme.bodySmall?.copyWith(color: onMuted)),
+                const SizedBox(height: Space.lg),
+                Semantics(
+                  label: 'Net $netValue, $netSub',
+                  excludeSemantics: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Net', style: theme.textTheme.labelMedium?.copyWith(color: onMuted, fontWeight: FontWeight.w600)),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(netValue, style: tabular(theme.textTheme.headlineMedium?.copyWith(color: on, fontWeight: FontWeight.w800))),
+                      ),
+                      Text(netSub, style: theme.textTheme.bodyMedium?.copyWith(color: onMuted)),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: Space.lg),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    panel(Icons.south_west, 'Credit', flow.credit, flow.creditCount, versus == null ? null : _delta(context, versus!.creditPct, higherIsBetter: true, fixed: on)),
+                    const SizedBox(width: Space.md),
+                    panel(Icons.north_east, 'Debit', flow.debit, flow.debitCount, versus == null ? null : _delta(context, versus!.debitPct, higherIsBetter: false, fixed: on)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if ((versus != null && versus!.previousHasData) || showSavings)
+            Padding(
+              padding: const EdgeInsets.all(Space.lg),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (versus != null && versus!.previousHasData) _netVersusLast(context),
+                  if (versus != null && versus!.previousHasData && showSavings) const SizedBox(height: Space.lg),
+                  if (showSavings) _SavingsRate(flow: flow),
+                ],
+              ),
+            ),
         ],
       ),
     );
@@ -116,23 +209,6 @@ class InvestmentsCard extends StatelessWidget {
     final ytd = investments.ytd;
     final month = investments.month;
 
-    Widget tile(String label, String value, String sub) => Expanded(
-          child: Semantics(
-            label: '$label $value, $sub',
-            excludeSemantics: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-                const SizedBox(height: 4),
-                FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(value, style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800))),
-                const SizedBox(height: 2),
-                Text(sub, style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-              ],
-            ),
-          ),
-        );
-
     return SectionCard(
       key: const Key('investments_card'),
       title: 'Invested this year',
@@ -140,22 +216,22 @@ class InvestmentsCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('Money moved into investments. Not part of credit, debit or net.', style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-          const SizedBox(height: 12),
+          const SizedBox(height: Space.md),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              tile('Total SIP', formatInr(ytd.sip), '${formatInr(month.sip)} this month'),
-              const SizedBox(width: 12),
-              tile('Total IPO', formatInr(ytd.ipo), '${formatInr(month.ipo)} this month'),
-              const SizedBox(width: 12),
-              tile('All', formatInr(ytd.total), ytd.other > 0 ? 'incl. ${formatInr(ytd.other)} other' : '${formatInr(month.total)} this month'),
+              MetricTile(label: 'Total SIP', value: formatInr(ytd.sip), sub: '${formatInr(month.sip)} this month', large: false),
+              const SizedBox(width: Space.md),
+              MetricTile(label: 'Total IPO', value: formatInr(ytd.ipo), sub: '${formatInr(month.ipo)} this month', large: false),
+              const SizedBox(width: Space.md),
+              MetricTile(label: 'All', value: formatInr(ytd.total), sub: ytd.other > 0 ? 'incl. ${formatInr(ytd.other)} other' : '${formatInr(month.total)} this month', large: false),
             ],
           ),
           if (investments.allocation.isEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: Space.md),
             Text('No investments recorded this year.', style: theme.textTheme.bodySmall),
           ] else ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: Space.lg),
             Semantics(
               label: 'Allocation: ${investments.allocation.map((a) => '${a.label} ${a.percentage}%').join(', ')}',
               excludeSemantics: true,
@@ -172,7 +248,7 @@ class InvestmentsCard extends StatelessWidget {
                 ),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: Space.sm),
             Wrap(
               spacing: 14,
               runSpacing: 4,
@@ -328,41 +404,48 @@ class CategoriesCard extends StatelessWidget {
   final double debit;
   final List<CategorySlice> categories;
 
-  static const _palette = [Color(0xFF6366F1), Color(0xFF0EA5E9), Color(0xFF10B981), Color(0xFFF59E0B), Color(0xFFF43F5E), Color(0xFF8B5CF6), Color(0xFF64748B)];
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return SectionCard(
       key: const Key('categories_card'),
       title: "Where ${monthLabel.split(' ').first}'s money went",
-      trailing: Text('${formatInr(debit)} spent', style: theme.textTheme.bodySmall),
+      trailing: Text('${formatInr(debit)} spent', textAlign: TextAlign.end, style: tabular(theme.textTheme.bodySmall)),
       child: categories.isEmpty
           ? Text('No spending recorded this month yet.', style: theme.textTheme.bodyMedium)
           : Column(
               children: [
                 for (var i = 0; i < categories.length; i++)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: EdgeInsets.only(bottom: i == categories.length - 1 ? 0 : Space.lg),
                     child: Semantics(
                       label: '${categories[i].category} ${formatInr(categories[i].amount)}, ${categories[i].percentage} percent',
                       excludeSemantics: true,
-                      child: Column(
+                      child: Row(
                         children: [
-                          Row(
-                            children: [
-                              Expanded(child: Text('${categories[i].category} · ${categories[i].count}', style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
-                              Text('${formatInr(categories[i].amount)}  ${categories[i].percentage.toStringAsFixed(1)}%', style: theme.textTheme.bodyMedium),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(99),
-                            child: LinearProgressIndicator(
-                              minHeight: 6,
-                              value: (categories[i].percentage / 100).clamp(0, 1),
-                              color: _palette[i % _palette.length],
-                              backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                          CategoryAvatar(category: categories[i].category, size: 40),
+                          const SizedBox(width: Space.md),
+                          Expanded(
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(child: Text('${categories[i].category} · ${categories[i].count}', style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis)),
+                                    const SizedBox(width: Space.sm),
+                                    Text('${formatInr(categories[i].amount)}  ${categories[i].percentage.toStringAsFixed(1)}%', style: tabular(theme.textTheme.bodyMedium)),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(99),
+                                  child: LinearProgressIndicator(
+                                    minHeight: 6,
+                                    value: (categories[i].percentage / 100).clamp(0, 1),
+                                    color: categoryStyle(categories[i].category).color,
+                                    backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
@@ -390,6 +473,8 @@ class LargestCard extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 6),
           child: Row(
             children: [
+              CategoryAvatar(category: t.category, credit: credit, size: 40),
+              const SizedBox(width: Space.md),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -399,6 +484,7 @@ class LargestCard extends StatelessWidget {
                   ],
                 ),
               ),
+              const SizedBox(width: Space.sm),
               AmountText(t.amount, credit: credit, style: TextStyle(fontWeight: FontWeight.w700, color: credit ? colors.credit : colors.debit)),
             ],
           ),
@@ -407,7 +493,7 @@ class LargestCard extends StatelessWidget {
     return SectionCard(
       key: const Key('largest_card'),
       title: 'Largest this month',
-      trailing: Text('Excludes transfers', style: theme.textTheme.bodySmall),
+      trailing: Text('Excludes transfers', textAlign: TextAlign.end, style: theme.textTheme.bodySmall),
       child: debits.isEmpty && credits.isEmpty
           ? Text('Nothing yet this month.', style: theme.textTheme.bodyMedium)
           : Column(children: [
@@ -427,6 +513,7 @@ class CommitmentsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
 
     return SectionCard(
       key: const Key('commitments_card'),
@@ -438,6 +525,7 @@ class CommitmentsCard extends StatelessWidget {
           for (final bill in data.bills)
             ListTile(
               contentPadding: EdgeInsets.zero,
+              leading: IconBadge(bill.state == 'overdue' ? Icons.event_busy_outlined : Icons.event_note_outlined, color: bill.state == 'overdue' ? colors.debit : colors.warning, size: 40),
               title: Text(bill.name, style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text(bill.state == 'overdue'
                   ? '${formatInr(bill.amount)} · ${-bill.daysLeft} day${bill.daysLeft == -1 ? '' : 's'} overdue'
@@ -447,9 +535,10 @@ class CommitmentsCard extends StatelessWidget {
           for (final sub in data.subscriptions)
             ListTile(
               contentPadding: EdgeInsets.zero,
+              leading: IconBadge(categoryStyle('subscriptions').icon, color: categoryStyle('subscriptions').color, size: 40),
               title: Text(sub.name, style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text('Subscription · renews in ${sub.daysLeft} day${sub.daysLeft == 1 ? '' : 's'}'),
-              trailing: Text(formatInr(sub.amount), style: const TextStyle(fontWeight: FontWeight.w700)),
+              trailing: Text(formatInr(sub.amount), style: tabular(const TextStyle(fontWeight: FontWeight.w700))),
             ),
           if (data.recurringCount > 0) ...[
             const SizedBox(height: 6),
@@ -510,7 +599,7 @@ class RecentCard extends StatelessWidget {
       trailing: recent.isEmpty ? null : TextButton(onPressed: onSeeAll, child: const Text('See all')),
       child: recent.isEmpty
           ? Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+              padding: const EdgeInsets.symmetric(vertical: Space.sm),
               child: Text(
                 'Nothing here yet. Import your SMS history, or make a payment: it will appear on its own.',
                 textAlign: TextAlign.center,
@@ -523,10 +612,11 @@ class RecentCard extends StatelessWidget {
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     onTap: () => onTap(t),
+                    leading: CategoryAvatar(category: t.category, credit: t.isCredit, investment: t.type == 'investment', size: 40),
                     title: Text(t.merchant, style: const TextStyle(fontWeight: FontWeight.w600), overflow: TextOverflow.ellipsis),
                     subtitle: Text('${friendlyDay(t.date)} · ${t.type == 'investment' ? 'Investment' : t.category}'),
                     trailing: t.type == 'investment'
-                        ? Text(formatInr(t.amount), style: TextStyle(fontWeight: FontWeight.w700, color: theme.colorScheme.primary))
+                        ? Text(formatInr(t.amount), style: tabular(TextStyle(fontWeight: FontWeight.w700, color: theme.colorScheme.primary)))
                         : AmountText(t.amount, credit: t.isCredit, style: TextStyle(fontWeight: FontWeight.w700, color: t.isCredit ? colors.credit : colors.debit)),
                   ),
               ],
@@ -650,3 +740,4 @@ class _SavingsRate extends StatelessWidget {
     );
   }
 }
+

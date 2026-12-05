@@ -298,7 +298,7 @@ def compute_dashboard(session: Session, user: dict[str, Any], user_ids: list[str
     try:
         from src.insights import InsightsEngine
 
-        for a in InsightsEngine(session, user_ids=user_ids).get_monthly_spend_by_category(_month_key(today)):
+        for a in InsightsEngine(session, user_ids=user_ids, exclude_cards=cards_at_payment).get_monthly_spend_by_category(_month_key(today)):
             if a.is_anomaly and len(alerts) < 8:
                 alerts.append({"kind": "spend_spike", "severity": "medium", "title": f"{a.category} spending is up {a.pct_change:.0f}%",
                                "detail": f"₹{a.current_spend:,.2f} so far versus a ₹{a.avg_3m_spend:,.2f} 3-month average."})

@@ -4,6 +4,7 @@ import '../controllers/home_controller.dart' show LoadStatus;
 import '../controllers/payee_controller.dart';
 import '../services/app_services.dart';
 import '../ui/format.dart';
+import '../ui/tokens.dart';
 import '../ui/txn_tile.dart';
 import '../ui/widgets.dart';
 
@@ -307,7 +308,7 @@ class _PayeeScreenState extends State<PayeeScreen> {
         ),
       for (final day in days) ...[
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
+          padding: const EdgeInsets.fromLTRB(Space.xs, Space.lg, Space.xs, Space.sm),
           child: Semantics(
             header: true,
             child: Text(
@@ -316,7 +317,16 @@ class _PayeeScreenState extends State<PayeeScreen> {
             ),
           ),
         ),
-        for (final item in day.items) TxnTile(item: item, showDay: false),
+        Card(
+          child: Column(
+            children: [
+              for (var i = 0; i < day.items.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: Space.lg + 44 + Space.lg),
+                TxnTile(item: day.items[i], showDay: false, inset: true),
+              ],
+            ],
+          ),
+        ),
       ],
       if (l.loadingMore) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
       if (l.loadMoreError != null)

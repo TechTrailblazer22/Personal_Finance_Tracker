@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import CardsCountedNote from '../components/CardsCountedNote';
 import {
   Smartphone,
   Mail,
@@ -30,7 +31,10 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
         api.getTransactions({ limit: 500 }),
       ]);
       setChannelData(analytics);
-      setAllTransactions(txns.items || []);
+      // The server's totals leave credit-card purchases out when the user counts cards at bill payment; the record
+      // list below them must agree with those totals
+      const leaveCardsOut = analytics?.cards_counted === 'at_payment';
+      setAllTransactions((txns.items || []).filter((t) => !(leaveCardsOut && t.is_card)));
     } catch (err) {
       if (silent !== true) onShowToast?.(`Error fetching channel analytics: ${err.message}`, 'error');
     } finally {
@@ -121,6 +125,7 @@ export default function ChannelBreakdown({ onShowToast, refreshKey }) {
 
   return (
     <div className="page-container">
+      <CardsCountedNote mode={channelData?.cards_counted} />
       {/* View Control Header */}
       <div className="panel" style={{ padding: '18px 24px', marginBottom: '22px' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import CardsCountedNote from '../components/CardsCountedNote';
 import {
   CalendarRange, TrendingDown, TrendingUp, Wallet,
   BarChart2, ChevronRight, RefreshCw,
@@ -175,6 +176,7 @@ export default function SpendingTimeline({ onNavigate, refreshKey }) {
 
   return (
     <div className="page-container page-transition-wrapper">
+      <CardsCountedNote mode={data?.cards_counted} />
 
       {/* All-Time KPI Cards */}
       <div className="kpi-grid" style={{ marginBottom: '24px' }}>

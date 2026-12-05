@@ -4,6 +4,7 @@ import '../controllers/home_controller.dart';
 import '../models/dashboard_data.dart';
 import '../services/app_services.dart';
 import '../ui/format.dart';
+import '../ui/tokens.dart';
 import '../ui/widgets.dart';
 import 'home_widgets.dart';
 
@@ -103,12 +104,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _loading() => ListView(
         key: const Key('home_loading'),
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(Space.page, Space.sm, Space.page, Space.xl),
         children: const [
-          SkeletonBox(height: 84),
-          SizedBox(height: 16),
-          SkeletonBox(height: 130),
-          SizedBox(height: 16),
+          SkeletonBox(height: 250),
+          SizedBox(height: Space.lg),
+          SkeletonBox(height: 132),
+          SizedBox(height: Space.lg),
           SkeletonBox(height: 200),
         ],
       );
@@ -121,22 +122,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _content(BuildContext context, HomeController c) {
     final data = c.data!;
-    const gap = SizedBox(height: 16);
+    const gap = SizedBox(height: Space.lg);
 
-    Widget heading(String text) => Padding(
-          padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
-          child: Semantics(
-            header: true,
-            child: Text(
-              text.toUpperCase(),
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(letterSpacing: 1, fontWeight: FontWeight.w700, color: Theme.of(context).colorScheme.onSurfaceVariant),
-            ),
-          ),
-        );
+    Widget heading(String text) => SectionHeading(text);
 
     if (!data.hasTransactions) {
       return ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: const EdgeInsets.fromLTRB(Space.page, Space.sm, Space.page, Space.xl),
         children: [
           ..._status(c),
           SizedBox(
@@ -155,7 +147,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     return ListView(
       key: const Key('home_content'),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      padding: const EdgeInsets.fromLTRB(Space.page, Space.sm, Space.page, Space.xl),
       children: [
         ..._status(c),
         if (c.fromCache) ...[
@@ -193,6 +185,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           flow: data.month.flow,
           versus: data.hasMonthData || data.month.versusLast.previousHasData ? data.month.versusLast : null,
           showSavings: true,
+          hero: true,
         ),
         gap,
         CashFlowCard(
@@ -272,13 +265,13 @@ class _StatusCard extends StatelessWidget {
     return Card(
       key: Key('status_${controller.health.name}'),
       color: color.withValues(alpha: 0.10),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: color.withValues(alpha: 0.45))),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(Radii.lg), side: BorderSide(color: color.withValues(alpha: 0.4))),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(Space.lg),
         child: Row(
           children: [
-            Icon(icon, color: color, size: 32),
-            const SizedBox(width: 14),
+            IconBadge(icon, color: color, size: 48),
+            const SizedBox(width: Space.md + 2),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,

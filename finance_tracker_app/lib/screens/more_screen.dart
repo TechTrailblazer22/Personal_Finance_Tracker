@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../models/permission_state.dart';
 import '../services/app_services.dart';
 import '../services/finance_api.dart';
+import '../ui/theme.dart';
+import '../ui/tokens.dart';
 import '../ui/widgets.dart';
 import 'activity_log_screen.dart';
 import 'advanced_screen.dart';
@@ -192,22 +194,24 @@ class _MoreScreenState extends State<MoreScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = FinanceColors.of(context);
     final user = _services!.session.user;
     final initial = (user?.name.isNotEmpty ?? false) ? user!.name[0].toUpperCase() : '?';
 
-    Widget tile(IconData icon, String title, {String? subtitle, Widget? trailing, required VoidCallback onTap, Key? key}) => ListTile(
+    Widget tile(IconData icon, String title, {String? subtitle, Widget? trailing, Color? color, required VoidCallback onTap, Key? key}) => ListTile(
           key: key,
-          leading: Icon(icon),
-          title: Text(title),
+          contentPadding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: 2),
+          leading: IconBadge(icon, size: 40, color: color),
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
           subtitle: subtitle == null ? null : Text(subtitle),
-          trailing: trailing ?? const Icon(Icons.chevron_right),
+          trailing: trailing ?? Icon(Icons.chevron_right, color: theme.colorScheme.onSurfaceVariant),
           onTap: onTap,
         );
 
     return Scaffold(
       appBar: AppBar(title: const Text('More')),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        padding: const EdgeInsets.fromLTRB(Space.page, Space.sm, Space.page, Space.xl),
         children: [
           SectionCard(
             child: Row(
@@ -215,9 +219,18 @@ class _MoreScreenState extends State<MoreScreen> {
                 GestureDetector(
                   key: const Key('account_avatar'),
                   onTap: _avatarTapped,
-                  child: CircleAvatar(radius: 24, child: Text(initial, style: const TextStyle(fontWeight: FontWeight.w800))),
+                  child: Container(
+                    width: 56,
+                    height: 56,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [colors.heroStart, colors.heroEnd]),
+                    ),
+                    child: Text(initial, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, color: colors.onHero)),
+                  ),
                 ),
-                const SizedBox(width: 14),
+                const SizedBox(width: Space.lg),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -227,94 +240,104 @@ class _MoreScreenState extends State<MoreScreen> {
                     ],
                   ),
                 ),
+                const SizedBox(width: Space.sm),
                 OutlinedButton(key: const Key('sign_out'), onPressed: _signOut, child: const Text('Sign out')),
               ],
             ),
           ),
-          const SizedBox(height: 16),
-          SectionCard(
+          _Group(
             title: 'Your money',
-            padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
-            child: Column(
-              children: [
-                tile(Icons.event_note_outlined, 'Bills', subtitle: 'Due dates and payments', onTap: () => _push(const BillsScreen()), key: const Key('open_bills')),
-                tile(Icons.autorenew, 'Subscriptions', subtitle: 'Recurring charges and price rises', onTap: () => _push(const SubscriptionsScreen()), key: const Key('open_subscriptions')),
-                SwitchListTile(
-                  key: const Key('cards_at_payment'),
-                  secondary: const Icon(Icons.credit_card_outlined),
-                  title: const Text('Count credit cards when I pay the bill'),
-                  subtitle: Text(
-                    _cardsAtPayment == true
-                        ? 'Card purchases are left out of your spending. The bank debit that pays the card bill counts in the month it happens.'
-                        : 'Off: a card purchase counts on the day you make it, and the bill payment is not counted again.',
-                  ),
-                  value: _cardsAtPayment ?? false,
-                  onChanged: _cardsAtPayment == null || _savingCards ? null : _setCardSetting,
+            children: [
+              tile(Icons.event_note_outlined, 'Bills', subtitle: 'Due dates and payments', onTap: () => _push(const BillsScreen()), key: const Key('open_bills')),
+              tile(Icons.autorenew, 'Subscriptions', subtitle: 'Recurring charges and price rises', onTap: () => _push(const SubscriptionsScreen()), key: const Key('open_subscriptions')),
+              SwitchListTile(
+                key: const Key('cards_at_payment'),
+                contentPadding: const EdgeInsets.symmetric(horizontal: Space.lg, vertical: 2),
+                secondary: const IconBadge(Icons.credit_card_outlined, size: 40),
+                title: const Text('Count credit cards when I pay the bill', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(
+                  _cardsAtPayment == true
+                      ? 'Card purchases are left out of your spending. The bank debit that pays the card bill counts in the month it happens.'
+                      : 'Off: a card purchase counts on the day you make it, and the bill payment is not counted again.',
                 ),
-              ],
-            ),
+                value: _cardsAtPayment ?? false,
+                onChanged: _cardsAtPayment == null || _savingCards ? null : _setCardSetting,
+              ),
+            ],
           ),
-          const SizedBox(height: 16),
-          SectionCard(
+          _Group(
             title: 'Capture',
-            padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
-            child: Column(
-              children: [
-                FutureBuilder<bool>(
-                  future: _permissionsOk,
-                  builder: (context, snap) {
-                    final ok = snap.data;
-                    return tile(
-                      Icons.verified_user_outlined,
-                      'Permissions',
-                      subtitle: ok == null ? 'Checking…' : (ok ? 'SMS and notification access allowed' : 'Needs attention'),
-                      trailing: ok == false ? const StatusPill('FIX', tone: Tone.warn) : const Icon(Icons.chevron_right),
-                      onTap: widget.onFixPermissions,
-                      key: const Key('open_permissions'),
-                    );
-                  },
-                ),
-                tile(Icons.account_balance_wallet_outlined, 'Payment apps', subtitle: 'Choose which apps are watched', onTap: () => _push(const AppsScreen()), key: const Key('open_apps')),
-                tile(Icons.history, 'Activity', subtitle: 'What the phone captured and sent', onTap: () => _push(const ActivityLogScreen()), key: const Key('open_activity')),
-              ],
-            ),
+            children: [
+              FutureBuilder<bool>(
+                future: _permissionsOk,
+                builder: (context, snap) {
+                  final ok = snap.data;
+                  return tile(
+                    Icons.verified_user_outlined,
+                    'Permissions',
+                    subtitle: ok == null ? 'Checking…' : (ok ? 'SMS and notification access allowed' : 'Needs attention'),
+                    trailing: ok == false ? const StatusPill('FIX', tone: Tone.warn) : null,
+                    color: ok == false ? colors.warning : null,
+                    onTap: widget.onFixPermissions,
+                    key: const Key('open_permissions'),
+                  );
+                },
+              ),
+              tile(Icons.account_balance_wallet_outlined, 'Payment apps', subtitle: 'Choose which apps are watched', onTap: () => _push(const AppsScreen()), key: const Key('open_apps')),
+              tile(Icons.history, 'Activity', subtitle: 'What the phone captured and sent', onTap: () => _push(const ActivityLogScreen()), key: const Key('open_activity')),
+            ],
           ),
-          const SizedBox(height: 16),
-          SectionCard(
+          _Group(
             title: 'Data',
-            padding: const EdgeInsets.fromLTRB(4, 16, 4, 4),
-            child: Column(
-              children: [
-                tile(
-                  Icons.history_toggle_off,
-                  'Import message history',
-                  subtitle: 'Optional: read a longer period of messages in one go',
-                  onTap: _openImportHistory,
-                  key: const Key('open_import_history'),
-                ),
-                tile(Icons.delete_sweep_outlined, 'Remove imported SMS transactions', subtitle: 'Start an import again from scratch', onTap: _clearSmsImports, key: const Key('clear_sms')),
-                tile(Icons.open_in_new, 'Open dashboard in browser', onTap: _openDashboard, key: const Key('open_dashboard_more')),
-              ],
-            ),
+            children: [
+              tile(
+                Icons.history_toggle_off,
+                'Import message history',
+                subtitle: 'Optional: read a longer period of messages in one go',
+                onTap: _openImportHistory,
+                key: const Key('open_import_history'),
+              ),
+              tile(Icons.open_in_new, 'Open dashboard in browser', onTap: _openDashboard, key: const Key('open_dashboard_more')),
+              tile(Icons.delete_sweep_outlined, 'Remove imported SMS transactions', subtitle: 'Start an import again from scratch', color: colors.debit, onTap: _clearSmsImports, key: const Key('clear_sms')),
+            ],
           ),
-          const SizedBox(height: 16),
-          SectionCard(
-            padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
-            child: Column(
-              children: [
-                if (_developer)
-                  tile(Icons.tune, 'Developer options', subtitle: 'Server, test tools', onTap: () => _push(const AdvancedScreen()), key: const Key('open_advanced')),
-                tile(
-                  Icons.info_outline,
-                  'About',
-                  onTap: _about,
-                  key: const Key('open_about'),
-                ),
-              ],
-            ),
+          _Group(
+            children: [
+              if (_developer)
+                tile(Icons.tune, 'Developer options', subtitle: 'Server, test tools', onTap: () => _push(const AdvancedScreen()), key: const Key('open_advanced')),
+              tile(Icons.info_outline, 'About', onTap: _about, key: const Key('open_about')),
+            ],
           ),
         ],
       ),
+    );
+  }
+}
+
+/// A heading and one card holding related rows, separated by hairlines that start after the icon.
+class _Group extends StatelessWidget {
+  const _Group({this.title, required this.children});
+
+  final String? title;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        title == null ? const SizedBox(height: Space.lg) : SectionHeading(title!),
+        Card(
+          child: Column(
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i > 0) const Divider(height: 1, indent: Space.lg + 40 + Space.lg),
+                children[i],
+              ],
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

@@ -83,12 +83,16 @@ void main() {
       var bumps = 0;
       services.dataVersion.addListener(() => bumps++);
 
+      await tester.ensureVisible(find.byKey(const Key('clear_sms'))); // below the fold on this screen
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('clear_sms')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(api.calls, isNot(contains('clearSmsImports')));
 
+      await tester.ensureVisible(find.byKey(const Key('clear_sms'))); // below the fold on this screen
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('clear_sms')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('confirm_clear')));
@@ -104,6 +108,8 @@ void main() {
       var bumps = 0;
       services.dataVersion.addListener(() => bumps++);
 
+      await tester.ensureVisible(find.byKey(const Key('clear_sms'))); // below the fold on this screen
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('clear_sms')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('confirm_clear')));
